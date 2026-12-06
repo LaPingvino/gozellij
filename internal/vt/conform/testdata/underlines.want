@@ -1,0 +1,15 @@
+cols 30
+rows 6
+cursor 5 3
+sty bu3 bu3 bu3 bu3 bu2 bu2 bu2 b b b
+row CURLDBLOFF
+sty u_#ff0000 u_#ff0000 u_#ff0000 u_21 u_21 u_21 u u u
+row REDIDXDEFNO
+sty u2 u2 u2 u4 u4 u4 u5 u5 u5 u5 u u u
+row TWODOTDASHONE
+sty u_9 u_9 u_9 u_9 u_#008000 u_#008000 u_#008000
+row SEMIGRN
+sty - - - u_#0000ff
+row end
+sty #0a141e^#28323c #0a141e^#28323c #0a141e^#28323c
+row RGB

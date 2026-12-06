@@ -100,6 +100,8 @@ type Term struct {
 	keypad bool
 	// colourAsks are OSC 10 and OSC 11 queries this grid cannot answer by itself.
 	colourAsks []int
+	// clipboard is the last OSC 52 write not yet taken, "selections;base64". See TakeClipboard.
+	clipboard string
 	// replies are what this terminal owes the program: answers to the questions it asked, like
 	// where the cursor is. A byte pipe gets these for free because the user's real terminal
 	// answers them; a client that interprets the stream is the terminal, and a program that asks
@@ -678,6 +680,20 @@ func (t *Term) TakeColourAsks() []int {
 	out := t.colourAsks
 	t.colourAsks = nil
 	return out
+}
+
+// TakeClipboard returns and clears the last clipboard write (OSC 52) this grid was sent, as the
+// "selections;base64" that goes back into one, and whether there was one.
+//
+// The last and not every one: a clipboard holds one thing, so only the newest write since the
+// last look means anything to the terminal it is passed on to.
+func (t *Term) TakeClipboard() (string, bool) {
+	if t.clipboard == "" {
+		return "", false
+	}
+	out := t.clipboard
+	t.clipboard = ""
+	return out, true
 }
 
 // Keypad reports whether this pane's program asked for application keypad mode.

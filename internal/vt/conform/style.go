@@ -33,8 +33,19 @@ func styleSig(s vt.Style) string {
 	if s.Italic {
 		parts = append(parts, "i")
 	}
-	if s.Underline {
+	switch s.Underline {
+	case vt.UnderlineNone:
+	case vt.UnderlineSingle:
 		parts = append(parts, "u")
+	default:
+		parts = append(parts, fmt.Sprintf("u%d", s.Underline))
+	}
+	if s.Underline != vt.UnderlineNone {
+		// The line's colour only where there is a line: tmux keeps a colour set on text that is
+		// not underlined, and reports it, but nothing on the screen shows it.
+		if c := colorSig(s.UnderlineColor, false); c != "" {
+			parts = append(parts, "_"+c)
+		}
 	}
 	if s.Blink {
 		parts = append(parts, "k")
@@ -155,6 +166,16 @@ func applySGR(style *vt.Style, params string) {
 	}
 	fields := strings.Split(params, ";")
 	for i := 0; i < len(fields); i++ {
+		if head, sub, ok := strings.Cut(fields[i], ":"); ok {
+			// Sub-parameters, which tmux writes for an underline's style ("4:3"). The colour of
+			// one it writes with semicolons, like 38 and 48.
+			if head == "4" {
+				if k, err := strconv.Atoi(sub); err == nil && k >= 0 && k <= int(vt.UnderlineDashed) {
+					style.Underline = vt.UnderlineStyle(k)
+				}
+			}
+			continue
+		}
 		n, err := strconv.Atoi(fields[i])
 		if err != nil {
 			continue
@@ -169,7 +190,9 @@ func applySGR(style *vt.Style, params string) {
 		case n == 3:
 			style.Italic = true
 		case n == 4:
-			style.Underline = true
+			style.Underline = vt.UnderlineSingle
+		case n == 21:
+			style.Underline = vt.UnderlineDouble
 		case n == 5:
 			style.Blink = true
 		case n == 7:
@@ -181,7 +204,13 @@ func applySGR(style *vt.Style, params string) {
 		case n == 23:
 			style.Italic = false
 		case n == 24:
-			style.Underline = false
+			style.Underline = vt.UnderlineNone
+		case n == 59:
+			style.UnderlineColor = vt.Color{}
+		case n == 58:
+			c, used := extendedColor(fields[i+1:])
+			style.UnderlineColor = c
+			i += used
 		case n == 25:
 			style.Blink = false
 		case n == 27:

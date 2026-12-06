@@ -323,6 +323,14 @@ the one you get without asking.
   that the shape is passed on and that it is reset on the way out - a cursor left as a blinking bar
   after a detach outlives the program that asked for it.
 
+- **A copy reaches the clipboard.** Over ssh, OSC 52 is the only way a program reaches the
+  clipboard of the machine you are sitting at - Accolade's `:edit-together` puts the link to share
+  there. The byte pipe passed it; the rendered attach dropped it and drew the backslash of its
+  terminator on the screen. Now the newest write from any pane is passed on (a query never is,
+  since answering it would hand your clipboard to the program), and a copy made *before* an attach
+  is taken out of the replay in both modes - replaying it put old text back on your clipboard every
+  time you came back. **Verified** by the bytes the client writes (`tuifit_test.go`).
+
 - **The window title reaches the terminal.** The same gap as the modes below, found on the same
   list: a byte pipe hands `OSC 2` to the real terminal so a shell's title tracks what it is
   running, and a rendered attach swallowed it - the title froze at whatever it said when the attach

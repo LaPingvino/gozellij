@@ -46,18 +46,36 @@ type Style struct {
 	// capture-pane does not report hyperlinks at all: a recording of a terminal that keeps them
 	// and one that drops them are the same bytes. What checks this is the renderer's own test and
 	// the survey in internal/vt/grid/probe_test.go.
-	Link          string
-	Fg, Bg        Color
-	Bold          bool
-	Faint         bool
-	Italic        bool
-	Underline     bool
-	Blink         bool
-	Reverse       bool
-	Strikethrough bool
+	Link   string
+	Fg, Bg Color
+	Bold   bool
+	Faint  bool
+	Italic bool
+	// Underline is how the cell is underlined, UnderlineNone for not at all. Not a bool: a
+	// program can ask for a double, curly, dotted or dashed line (SGR 4:2 to 4:5), and a line in a
+	// colour of its own (SGR 58) - Accolade underlines a co-writer's cursor and selection, and a
+	// spell checker draws a curly red line. A bool kept the line and lost everything about it.
+	Underline UnderlineStyle
+	// UnderlineColor is the line's own colour; ColorDefault means the text's colour.
+	UnderlineColor Color
+	Blink          bool
+	Reverse        bool
+	Strikethrough  bool
 	// Hyperlink is the OSC 8 target, empty when the cell is not part of a link.
 	Hyperlink string
 }
+
+// UnderlineStyle is the kind of line under a cell, numbered the way SGR 4:N numbers them.
+type UnderlineStyle uint8
+
+const (
+	UnderlineNone UnderlineStyle = iota
+	UnderlineSingle
+	UnderlineDouble
+	UnderlineCurly
+	UnderlineDotted
+	UnderlineDashed
+)
 
 // ColorKind distinguishes how a Color should be interpreted.
 type ColorKind uint8

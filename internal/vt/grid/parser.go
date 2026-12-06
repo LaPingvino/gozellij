@@ -1,6 +1,7 @@
 package grid
 
 import (
+	"bytes"
 	"fmt"
 	"strconv"
 	"strings"
@@ -29,8 +30,10 @@ type parser struct {
 	params   []byte
 	inter    []byte
 	utf8     []byte
-	// oscBuf collects an operating-system command until its terminator.
-	oscBuf []byte
+	// oscBuf collects an operating-system command until its terminator, and oscLong says it
+	// ran past what is kept of one.
+	oscBuf  []byte
+	oscLong bool
 	// charsetSlot is which of G0 and G1 the sequence being parsed is about.
 	charsetSlot int
 	// invalid marks bytes that turned out not to be a character. The replacement is drawn at the
@@ -294,6 +297,10 @@ func (p *parser) escape(t *Term, c byte) {
 	case 'c': // reset
 		*t = *New(t.cols, t.rows)
 		p.state = ground
+	case '\\':
+		// ST: the end of a string, which is how an OSC arrives here (see osc). With no string
+		// open it ends nothing, and draws nothing.
+		p.state = ground
 	case '(', ')':
 		// Which character set G0 or G1 holds. The byte after this says which.
 		p.charsetSlot = 0
@@ -536,7 +543,7 @@ func (p *parser) dispatch(t *Term, final byte) {
 	case 'u':
 		t.restoreCursor()
 	case 'm':
-		t.sgr(ps)
+		t.sgr(string(p.params))
 	default:
 		// Nothing here implements this. Recorded rather than dropped silently: a byte pipe would
 		// have handed it to the terminal, which may well have understood it.
@@ -644,14 +651,36 @@ func (p *parser) insertChars(t *Term, n int) {
 
 // sgr sets the style for cells written from now on. It is stored and never compared by the
 // conform harness yet, which that package says out loud: a case passing says nothing about colour.
-func (t *Term) sgr(ps []int) {
-	if len(ps) == 0 {
-		ps = []int{0}
+//
+// It reads its own parameters rather than taking params', because SGR is the one sequence whose
+// parameters have parts. "4:3" is a curly underline and "58:2::255:0:0" a red one; read as plain
+// numbers both were 0, which is a reset - so tcell asking for a coloured line switched off every
+// attribute the cell had.
+func (t *Term) sgr(raw string) {
+	groups := sgrParams(raw)
+	if len(groups) == 0 {
+		groups = [][]int{{0}}
 	}
-	for i := 0; i < len(ps); i++ {
-		n := ps[i]
+	for i := 0; i < len(groups); i++ {
+		g := groups[i]
+		n := g[0]
+		if len(g) > 1 {
+			// A parameter with sub-parameters carries everything it needs in them, and the
+			// parameters after it are attributes of their own.
+			switch n {
+			case 4:
+				if g[1] >= 0 && g[1] <= int(vt.UnderlineDashed) {
+					t.style.Underline = vt.UnderlineStyle(g[1])
+				}
+			case 38, 48, 58:
+				t.setExtended(n, colonColor(g[1:]))
+			}
+			continue
+		}
 		switch {
-		case n == 0:
+		case n <= 0:
+			// An omitted parameter is 0, a reset, as tmux reads it: "\e[;1m" resets and then sets
+			// bold.
 			t.style = vt.Style{}
 		case n == 1:
 			t.style.Bold = true
@@ -660,19 +689,23 @@ func (t *Term) sgr(ps []int) {
 		case n == 3:
 			t.style.Italic = true
 		case n == 4:
-			t.style.Underline = true
+			t.style.Underline = vt.UnderlineSingle
 		case n == 5:
 			t.style.Blink = true
 		case n == 7:
 			t.style.Reverse = true
 		case n == 9:
 			t.style.Strikethrough = true
+		case n == 21:
+			// Double underline, as xterm, tmux and every terminal with styled underlines read
+			// it, and not "bold off", which is what ECMA-48 once said and nothing does now.
+			t.style.Underline = vt.UnderlineDouble
 		case n == 22:
 			t.style.Bold, t.style.Faint = false, false
 		case n == 23:
 			t.style.Italic = false
 		case n == 24:
-			t.style.Underline = false
+			t.style.Underline = vt.UnderlineNone
 		case n == 27:
 			t.style.Reverse = false
 		case n == 25:
@@ -687,6 +720,8 @@ func (t *Term) sgr(ps []int) {
 			t.style.Fg = vt.Color{}
 		case n == 49:
 			t.style.Bg = vt.Color{}
+		case n == 59:
+			t.style.UnderlineColor = vt.Color{}
 		case n >= 90 && n <= 97:
 			// The bright colours, 8-15 of the palette. Missing these is not cosmetic: vim draws
 			// the tildes past the end of a buffer in bright blue, and the corpus caught it the
@@ -694,18 +729,78 @@ func (t *Term) sgr(ps []int) {
 			t.style.Fg = vt.Color{Kind: vt.ColorIndexed, Index: uint8(n - 90 + 8)}
 		case n >= 100 && n <= 107:
 			t.style.Bg = vt.Color{Kind: vt.ColorIndexed, Index: uint8(n - 100 + 8)}
-		case n == 38 || n == 48:
-			// 38;5;N and 38;2;R;G;B, and the same for the background. The parameters belong to
-			// this code rather than being separate attributes, so they are consumed here.
-			c, used := extendedColor(ps[i+1:])
-			if n == 38 {
-				t.style.Fg = c
-			} else {
-				t.style.Bg = c
+		case n == 38 || n == 48 || n == 58:
+			// 38;5;N and 38;2;R;G;B, and the same for the background and the underline. The
+			// parameters belong to this code rather than being separate attributes, so they are
+			// consumed here - or the 5 of 58;5;N would switch on blink.
+			rest := make([]int, 0, 4)
+			for _, h := range groups[i+1:] {
+				if len(rest) == 4 {
+					break
+				}
+				rest = append(rest, h[0])
 			}
+			c, used := extendedColor(rest)
+			t.setExtended(n, c)
 			i += used
 		}
 	}
+}
+
+// setExtended puts an extended colour where code 38, 48 or 58 says.
+func (t *Term) setExtended(code int, c vt.Color) {
+	switch code {
+	case 38:
+		t.style.Fg = c
+	case 48:
+		t.style.Bg = c
+	case 58:
+		t.style.UnderlineColor = c
+	}
+}
+
+// sgrParams splits SGR parameters into groups of sub-parameters: "1;4:3;58:2::9:8:7" is
+// {1} {4 3} {58 2 -1 9 8 7}. An omitted one is -1, as in params.
+func sgrParams(s string) [][]int {
+	if s == "" {
+		return nil
+	}
+	var out [][]int
+	for _, field := range strings.Split(s, ";") {
+		subs := strings.Split(field, ":")
+		g := make([]int, len(subs))
+		for i, sub := range subs {
+			if sub == "" {
+				g[i] = -1
+				continue
+			}
+			g[i], _ = strconv.Atoi(sub)
+		}
+		out = append(out, g)
+	}
+	return out
+}
+
+// colonColor reads the sub-parameters of 38, 48 and 58 written with colons: 5:N, and 2:R:G:B
+// either with the colour-space slot ITU T.416 puts after the 2 (usually empty, "2::R:G:B") or
+// without it, which is how most programs write it.
+func colonColor(sub []int) vt.Color {
+	u8 := func(n int) uint8 { return uint8(max(n, 0)) }
+	switch sub[0] {
+	case 5:
+		if len(sub) >= 2 && sub[1] >= 0 {
+			return vt.Color{Kind: vt.ColorIndexed, Index: u8(sub[1])}
+		}
+	case 2:
+		rgb := sub[1:]
+		if len(rgb) >= 4 {
+			rgb = rgb[1:] // the colour space
+		}
+		if len(rgb) >= 3 {
+			return vt.Color{Kind: vt.ColorRGB, R: u8(rgb[0]), G: u8(rgb[1]), B: u8(rgb[2])}
+		}
+	}
+	return vt.Color{}
 }
 
 // params splits the numeric parameters of a sequence.
@@ -742,18 +837,32 @@ func (p *parser) osc(t *Term, c byte) {
 	case 0x07: // BEL terminates
 		p.finishOSC(t)
 	case 0x1b:
-		// ESC \ terminates. Treating the ESC as the end is close enough here: the backslash that
-		// follows is consumed by the ground state as an ordinary character only if the stream is
-		// malformed, and a malformed stream printing one backslash is not the failure to worry
-		// about.
+		// ESC \ terminates, and the ESC is where the command ends. The parser goes on in the
+		// escape state rather than in ground, so the backslash completes the terminator there
+		// instead of being drawn: tcell ends every OSC it writes with ST, and going back to ground
+		// put a "\" on the screen after each clipboard write, title and hyperlink. An ESC followed
+		// by anything else starts that sequence, as it would anywhere.
 		p.finishOSC(t)
+		p.state = escape
+		p.params = p.params[:0]
+		p.inter = p.inter[:0]
 	default:
 		// The command and its argument, kept only as far as a title can be. A cap, because this
 		// is a buffer filled by whatever a service chooses to send: an OSC that never terminates
 		// would otherwise grow until the process died, which is a denial of service written by
 		// accident.
-		if len(p.oscBuf) < 1024 {
+		//
+		// A clipboard write gets more room than a title: its body is the copied text in base64,
+		// and cutting it short would put a different text on the clipboard than the one copied.
+		// Past even that it is dropped whole, never truncated.
+		limit := maxOSC
+		if bytes.HasPrefix(p.oscBuf, []byte("52;")) {
+			limit = MaxClipboard
+		}
+		if len(p.oscBuf) < limit {
 			p.oscBuf = append(p.oscBuf, c)
+		} else {
+			p.oscLong = true
 		}
 	}
 }
@@ -856,7 +965,8 @@ func (p *parser) finishStr(t *Term) {
 func (p *parser) finishOSC(t *Term) {
 	p.state = ground
 	cmd := string(p.oscBuf)
-	p.oscBuf = p.oscBuf[:0]
+	long := p.oscLong
+	p.oscBuf, p.oscLong = p.oscBuf[:0], false
 	num, arg, ok := strings.Cut(cmd, ";")
 	if !ok {
 		return
@@ -913,11 +1023,56 @@ func (p *parser) finishOSC(t *Term) {
 			}
 		}
 		t.dir = arg
+	case "52":
+		// The clipboard: OSC 52 ; selections ; base64. A program in a terminal has no other way
+		// to reach the clipboard of the machine the user is sitting at, which over ssh is the
+		// only clipboard that matters - Accolade's :edit-together puts the link to share there.
+		// A byte pipe hands it to the terminal; this grid keeps the latest for whoever draws it
+		// to pass on (TakeClipboard).
+		//
+		// Never a query ("?"): answering would hand the user's clipboard to whatever runs in the
+		// pane, which tmux also refuses by default. And only what can be written out again
+		// verbatim, since the body goes back into a sequence the renderer builds.
+		sel, data, ok := strings.Cut(arg, ";")
+		switch {
+		case long:
+			t.noteUnknown("OSC 52 longer than gozellij keeps")
+		case !ok || data == "?":
+			t.noteUnknown("OSC 52 clipboard query")
+		case !validClipboard(sel, data):
+			t.noteUnknown("OSC 52 that is not base64")
+		default:
+			t.clipboard = arg
+		}
 	case "0", "2":
 		// 0 sets the icon name and the title, 2 sets the title. Nothing here distinguishes them,
 		// because nothing downstream of it does either.
 		t.title = arg
 	}
+}
+
+// maxOSC is how much of an operating-system command is kept: a title, a directory, a link.
+const maxOSC = 1024
+
+// MaxClipboard is the longest OSC 52 body passed on, which is about 750 KiB of copied text. A
+// clipboard write longer than this is dropped and said to be, rather than cut short.
+const MaxClipboard = 1 << 20
+
+// validClipboard reports whether an OSC 52 write is what the sequence allows: selections from
+// the set xterm names, and a body of base64 (or empty, which clears the clipboard).
+func validClipboard(sel, data string) bool {
+	for i := 0; i < len(sel); i++ {
+		if !strings.ContainsRune("cpqs01234567", rune(sel[i])) {
+			return false
+		}
+	}
+	for i := 0; i < len(data); i++ {
+		c := data[i]
+		if !(c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '+' || c == '/' || c == '=') {
+			return false
+		}
+	}
+	return true
 }
 
 // extendedColor reads the 5;N and 2;R;G;B forms of SGR 38 and 48, returning how many parameters it

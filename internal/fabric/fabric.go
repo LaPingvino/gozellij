@@ -409,15 +409,18 @@ func (f *Fabric) startLocked(name string) error {
 //
 //     Note what this is *not* doing: `logs` reads the file on disk when there is one, so for an
 //     ordinary service the transcript would survive a restart with or without this line. Dropping
-//     it left every acceptance check standing. What it actually carries is the case with no file
-//     - `-log off` - and an attached client's replay, and the acceptance suite now checks the
+//     it left every acceptance check standing. What it actually carries is the case with no file -
+//     `-log off` - and an attached client's replay, and the acceptance suite now checks the
 //     first of those with a service that writes nothing to disk;
+//
 //   - the definition is re-read from disk, because design rule 5 says a service file is meant to
 //     be repairable with a text editor. Building from the in-memory copy meant an edit was
 //     honoured by `gozellij upgrade` (which reloads) but ignored by `restart` (which did not) -
 //     half-working, which is worse than either answer;
+//
 //   - the watcher set is reused, because what a client asked to watch is the service, not this
 //     particular supervisor of it;
+//
 //   - the flapping history is not carried across. An operator has intervened, so a thirty second
 //     backoff inherited from whatever went wrong before is no longer about the present.
 func (f *Fabric) replaceSupervisor(name string, old *Supervisor) *Supervisor {

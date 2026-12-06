@@ -103,6 +103,8 @@ func (s *Server) attach(conn net.Conn, r *ipc.Reader, w *ipc.Writer, req ipc.Req
 	if sub.From() > int64(len(snapshot)) {
 		snapshot = fabric.ReplayStart(snapshot)
 	}
+	// What was copied before this attach is not copied again by it. See WithoutClipboard.
+	snapshot = fabric.WithoutClipboard(snapshot)
 	if ar.Replay && sub.Screen != nil {
 		// A full-screen program: its screen as it is now, not its recent output, which is a heap
 		// of edits to a screen the replay does not contain. See OutputBuffer.drawLocked.

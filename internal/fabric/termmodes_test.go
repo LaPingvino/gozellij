@@ -40,3 +40,35 @@ func TestTermModesEndState(t *testing.T) {
 		t.Errorf("reset %q, want %q", got, want)
 	}
 }
+
+// The cursor's shape belongs to the terminal like a mode does: set once by a program that edits
+// with a bar, and lost by a terminal that arrives later - or left behind as a bar in the shell a
+// detach returns to.
+func TestCursorShapeIsPutBackAndTakenAway(t *testing.T) {
+	var m TermModes
+	m.Feed([]byte("\x1b[?1049h\x1b[6 q"))
+	if got, want := string(m.Preamble()), "\x1b[?1049h\x1b[6 q"; got != want {
+		t.Errorf("Preamble = %q, want %q", got, want)
+	}
+	if got, want := string(m.Reset()), "\x1b[?1049l\x1b[0 q"; got != want {
+		t.Errorf("Reset = %q, want %q", got, want)
+	}
+
+	// Split across feeds, at every byte, as a pty hands it over.
+	in := "x\x1b[4 qy"
+	for i := 1; i < len(in); i++ {
+		var s TermModes
+		s.Feed([]byte(in[:i]))
+		s.Feed([]byte(in[i:]))
+		if got := string(s.Preamble()); got != "\x1b[4 q" {
+			t.Errorf("split at %d: Preamble = %q", i, got)
+		}
+	}
+
+	// Back to the default is nothing to put back; other sequences ending in q are not shapes.
+	var d TermModes
+	d.Feed([]byte("\x1b[5 q\x1b[ q\x1b[2q\x1b[1;2H"))
+	if got := string(d.Preamble()); got != "" {
+		t.Errorf("Preamble = %q, want nothing", got)
+	}
+}

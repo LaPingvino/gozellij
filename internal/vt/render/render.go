@@ -175,7 +175,8 @@ func turnsSomethingOff(from, to vt.Style) bool {
 	return (from.Bold && !to.Bold) ||
 		(from.Faint && !to.Faint) ||
 		(from.Italic && !to.Italic) ||
-		(from.Underline && !to.Underline) ||
+		(from.Underline != vt.UnderlineNone && to.Underline == vt.UnderlineNone) ||
+		(from.UnderlineColor != to.UnderlineColor && to.UnderlineColor.Kind == vt.ColorDefault) ||
 		(from.Blink && !to.Blink) ||
 		(from.Reverse && !to.Reverse) ||
 		(from.Strikethrough && !to.Strikethrough) ||
@@ -193,7 +194,7 @@ func attrs(from, to vt.Style) string {
 	add(to.Bold && !from.Bold, "1")
 	add(to.Faint && !from.Faint, "2")
 	add(to.Italic && !from.Italic, "3")
-	add(to.Underline && !from.Underline, "4")
+	add(to.Underline == vt.UnderlineSingle && from.Underline != vt.UnderlineSingle, "4")
 	add(to.Blink && !from.Blink, "5")
 	add(to.Reverse && !from.Reverse, "7")
 	add(to.Strikethrough && !from.Strikethrough, "9")
@@ -203,10 +204,26 @@ func attrs(from, to vt.Style) string {
 	if to.Bg != from.Bg {
 		ps = append(ps, color(to.Bg, true)...)
 	}
-	if len(ps) == 0 {
-		return ""
+	out := ""
+	if len(ps) > 0 {
+		out = "\x1b[" + strings.Join(ps, ";") + "m"
 	}
-	return "\x1b[" + strings.Join(ps, ";") + "m"
+	// The underline's style and colour are written with colons, the form tcell writes and the
+	// one a terminal that does not know them skips whole. Each in a sequence of its own, so that
+	// a terminal that refuses a sequence with a colon in it loses only the line's looks and not
+	// the colours and attributes written beside them.
+	if to.Underline > vt.UnderlineSingle && to.Underline != from.Underline {
+		out += fmt.Sprintf("\x1b[4:%dm", to.Underline)
+	}
+	if to.UnderlineColor != from.UnderlineColor && to.UnderlineColor.Kind != vt.ColorDefault {
+		switch c := to.UnderlineColor; c.Kind {
+		case vt.ColorIndexed:
+			out += fmt.Sprintf("\x1b[58:5:%dm", c.Index)
+		case vt.ColorRGB:
+			out += fmt.Sprintf("\x1b[58:2::%d:%d:%dm", c.R, c.G, c.B)
+		}
+	}
+	return out
 }
 
 func color(c vt.Color, bg bool) []string {

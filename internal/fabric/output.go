@@ -136,6 +136,7 @@ func (o *OutputBuffer) drawLocked(p []byte) {
 	// do not let it pile up.
 	_ = o.screen.TakeReplies()
 	_ = o.screen.TakeColourAsks()
+	_, _ = o.screen.TakeClipboard()
 }
 
 // SetSize tells the buffer the size of the terminal the process is drawing for, so the picture it
@@ -509,4 +510,53 @@ func ReplayStart(b []byte) []byte {
 		return b[i+1:]
 	}
 	return b
+}
+
+// WithoutClipboard is a replay with the clipboard writes (OSC 52) taken out.
+//
+// A clipboard write is an act, not a picture: it happened when the program made it, and replaying
+// it puts the old text back on the clipboard of whoever attaches - over whatever they copied
+// since, every time they attach. A shell where something was copied an hour ago would otherwise
+// overwrite your clipboard on each return to it.
+//
+// One the replay ends inside is kept. Its end is still to come on the live stream, and a terminal
+// given the end without the start would draw the base64 as text; given the whole of it, it does
+// the copy that was being made as the attach arrived, which is a live one.
+func WithoutClipboard(b []byte) []byte {
+	const start = "\x1b]52;"
+	i := bytes.Index(b, []byte(start))
+	if i < 0 {
+		return b
+	}
+	out := make([]byte, 0, len(b))
+	for i >= 0 {
+		body := b[i+len(start):]
+		end, term := -1, 0
+		for k := 0; k < len(body); k++ {
+			if body[k] == 0x07 {
+				end, term = k, 1
+				break
+			}
+			if body[k] == 0x1b {
+				// ST, or an escape that ends the string by starting something else - which is
+				// kept, so only the ESC of a real ST is part of the write.
+				end, term = k, 1
+				if k+1 < len(body) && body[k+1] == '\\' {
+					term = 2
+				} else if k+1 == len(body) {
+					end = -1 // cut off between the ESC and its backslash: unfinished
+				} else {
+					term = 0
+				}
+				break
+			}
+		}
+		if end < 0 {
+			break // unfinished: kept, with everything after it
+		}
+		out = append(out, b[:i]...)
+		b = body[end+term:]
+		i = bytes.Index(b, []byte(start))
+	}
+	return append(out, b...)
 }
