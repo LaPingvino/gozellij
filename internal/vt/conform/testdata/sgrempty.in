@@ -1,0 +1,5 @@
+# size 20x3
+# An empty SGR parameter is a 0, a reset, wherever it stands: "\e[;4m" drops the bold and red
+# before the underline, and "\e[1;m" ends with a reset. Read before sub-parameters were, -1 was
+# skipped and both kept what they should have dropped.
+\e[H\e[1;31mA\e[;4mB\e[1;mC

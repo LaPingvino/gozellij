@@ -1,0 +1,4 @@
+# size 20x3
+# An OSC cut short by an escape that is not ST: the sequence the escape starts is carried out,
+# and nothing of it is drawn. ST itself draws nothing either - the backslash used to be drawn.
+\e[H\e]2;x\e[1mB\e[0m\e]2;y\e\\C
