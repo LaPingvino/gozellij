@@ -294,6 +294,10 @@ func (p *parser) escape(t *Term, c byte) {
 	case 'c': // reset
 		*t = *New(t.cols, t.rows)
 		p.state = ground
+	case '\\':
+		// ST: the end of a string, which is how an OSC arrives here (see osc). With no string
+		// open it ends nothing, and draws nothing.
+		p.state = ground
 	case '(', ')':
 		// Which character set G0 or G1 holds. The byte after this says which.
 		p.charsetSlot = 0
@@ -742,11 +746,15 @@ func (p *parser) osc(t *Term, c byte) {
 	case 0x07: // BEL terminates
 		p.finishOSC(t)
 	case 0x1b:
-		// ESC \ terminates. Treating the ESC as the end is close enough here: the backslash that
-		// follows is consumed by the ground state as an ordinary character only if the stream is
-		// malformed, and a malformed stream printing one backslash is not the failure to worry
-		// about.
+		// ESC \ terminates, and the ESC is where the command ends. The parser goes on in the
+		// escape state rather than in ground, so the backslash completes the terminator there
+		// instead of being drawn: tcell ends every OSC it writes with ST, and going back to ground
+		// put a "\" on the screen after each clipboard write, title and hyperlink. An ESC followed
+		// by anything else starts that sequence, as it would anywhere.
 		p.finishOSC(t)
+		p.state = escape
+		p.params = p.params[:0]
+		p.inter = p.inter[:0]
 	default:
 		// The command and its argument, kept only as far as a title can be. A cap, because this
 		// is a buffer filled by whatever a service chooses to send: an OSC that never terminates
