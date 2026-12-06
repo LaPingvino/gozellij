@@ -125,7 +125,7 @@ screen](#splitting-the-screen).
 
 | | |
 |---|---|
-| `gozellij add <name> [flags] -- <cmd>` | define a service (`-restart no\|on-failure\|always`, `-start`, `-dir`, `-env`, `-log on\|off`) |
+| `gozellij add <name> [flags] -- <cmd>` | define a service (`-restart no\|on-failure\|always`, `-start`, `-dir`, `-env`, `-log on\|off`); a service with no `TERM` or `COLORTERM` gets `xterm-256color` and `truecolor`, and `-env COLORTERM=` says your terminal has no 24-bit colour |
 | `gozellij` | land in your shell — reattached if it is running, fresh if not |
 | `gozellij ls` | what exists, what it is doing, who is watching it and how much log it has |
 | `gozellij status <name>...` | one service in detail, including why it will not start; several if you name several |

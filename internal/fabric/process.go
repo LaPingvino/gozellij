@@ -810,6 +810,7 @@ var (
 func serviceEnv(s Service, opts StartOptions) []string {
 	env := append(inheritable(os.Environ()), s.Env...)
 	env = append(env, opts.ExtraEnv...)
+	env = withTerminalDefaults(env)
 	for _, kv := range append(s.Env, opts.ExtraEnv...) {
 		if strings.HasPrefix(kv, "GOZELLIJ=") {
 			return env
@@ -824,6 +825,46 @@ func serviceEnv(s Service, opts StartOptions) []string {
 		}
 	}
 	return append(out, "GOZELLIJ="+s.Name)
+}
+
+// DefaultTERM and DefaultCOLORTERM are what a service's terminal says it is when nothing else
+// has said: not the daemon's environment, not the service's definition.
+//
+// Every service runs on a pty, so it has a terminal, and a program that draws on one reads TERM to
+// learn how. Under the systemd unit the daemon has no TERM, so a service added with `gozellij add`
+// had none either, and a TUI refused to start - Accolade's `--tui` said "terminal entry not
+// found: term not set" and exited. Whatever is attached is an xterm-class terminal: the rendered
+// attach is one, and so is every terminal people attach from.
+//
+// COLORTERM=truecolor because tcell, and most programs that draw in colour, write 24-bit colour
+// only when it says so: TERM=xterm-256color alone gets the nearest of 256, so Accolade's
+// co-writers' colours came out approximated. ssh does not pass COLORTERM on, so even a shell that
+// captures it from the terminal it was started in usually has none. Every terminal that would
+// reasonably be attached from (ChromeOS's, xterm.js, VTE, kitty, iTerm2, Windows Terminal) draws
+// 24-bit colour; for one that does not, `-env COLORTERM=` on the service says so.
+const (
+	DefaultTERM      = "xterm-256color"
+	DefaultCOLORTERM = "truecolor"
+)
+
+// withTerminalDefaults adds TERM and COLORTERM where env has no entry for them. An entry that is
+// there and empty is somebody saying "none", and is kept.
+func withTerminalDefaults(env []string) []string {
+	has := func(k string) bool {
+		for _, kv := range env {
+			if strings.HasPrefix(kv, k+"=") {
+				return true
+			}
+		}
+		return false
+	}
+	if !has("TERM") {
+		env = append(env, "TERM="+DefaultTERM)
+	}
+	if !has("COLORTERM") {
+		env = append(env, "COLORTERM="+DefaultCOLORTERM)
+	}
+	return env
 }
 
 // daemonOnly are variables that describe the daemon's own relationship with the service manager,
