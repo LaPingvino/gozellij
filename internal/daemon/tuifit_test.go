@@ -3,8 +3,10 @@ package daemon
 import (
 	"fmt"
 	"strings"
+	"syscall"
 	"testing"
 
+	"github.com/LaPingvino/gozellij/internal/ipc"
 	"github.com/LaPingvino/gozellij/internal/vt"
 )
 
@@ -193,5 +195,48 @@ func TestTUIFitKeysMouseFocusAndPasteReachTheService(t *testing.T) {
 		s.Until("every key, in order", func() bool {
 			return strings.Contains(strings.ReplaceAll(s.Text(), "\n", ""), want)
 		})
+	})
+}
+
+// The Chromebook that rebooted: its old attach is still there - the ssh connection is half open
+// until the server notices - when the new one arrives at another size. The service takes the new
+// terminal's size, and keeps it when the old attach's connection finally goes, rather than being
+// put back to a size nobody is looking at.
+//
+// The old attach is a bare connection, because what the daemon sees of a client killed by the
+// hangup is exactly that: an attach at one size, and then the connection closing.
+func TestTUIFitAStaleAttachDoesNotTakeTheSizeBack(t *testing.T) {
+	screenEnv(t)
+	_, _, sock := newTestDaemon(t)
+	// SIGUSR1 asks for the size now, so the check below is an answer rather than a silence.
+	addRunning(t, sock, "sizer", "sh", "-c", `trap 'printf "WINCH %s\r\n" "$(stty size)"' WINCH
+trap 'printf "NOW %s\r\n" "$(stty size)"' USR1
+while :; do sleep 0.05; done`)
+
+	bothModes(t, func(t *testing.T, mode RenderMode) {
+		w := 50
+		if mode == RenderOn {
+			w = 52
+		}
+		old := dial(t, sock)
+		if _, err := old.Call(ipc.OpAttach, "sizer", ipc.AttachRequest{Cols: w, Rows: 11}); err != nil {
+			t.Fatal(err)
+		}
+		fresh := attachScreen(t, sock, "sizer", w+40, 30, AttachOptions{Replay: true, Mode: mode})
+		fresh.Shows(fmt.Sprintf("WINCH 29 %d", w+40))
+
+		old.Close()
+		eventually(t, "the daemon to see the old attach go", func() bool {
+			st, err := dial(t, sock).Status("sizer")
+			return err == nil && st.Viewers == 1
+		})
+		st, err := dial(t, sock).Status("sizer")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := syscall.Kill(st.Pid, syscall.SIGUSR1); err != nil {
+			t.Fatal(err)
+		}
+		fresh.Shows(fmt.Sprintf("NOW 29 %d", w+40))
 	})
 }
