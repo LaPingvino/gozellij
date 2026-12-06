@@ -45,7 +45,7 @@ func TestTUIFitUnderlineStylesAndColoursSurviveReattach(t *testing.T) {
 	screenEnv(t)
 	_, _, sock := newTestDaemon(t)
 	addRunning(t, sock, "tui", "sh", "-c",
-		`printf '\033[?1049h\033[H\033[2J\033[1;4:3;58:2::255:0:0mPEER\033[0m \033[38;2;10;20;30;48;2;40;50;60mRGB\033[0m\r\n'; exec cat`)
+		`printf '\033[?1049h\033[H\033[2J\033[1;4:3;58:2::255:0:0mPEER\033[0m \033[38;2;10;20;30;48;2;40;50;60mRGB\033[0m\033[1;4;48;2;0;0;255m \033[0m\r\n'; exec cat`)
 
 	bothModes(t, func(t *testing.T, mode RenderMode) {
 		s := attachScreen(t, sock, "tui", 40, 6, AttachOptions{Replay: true, Mode: mode})
@@ -58,6 +58,11 @@ func TestTUIFitUnderlineStylesAndColoursSurviveReattach(t *testing.T) {
 		rgb := cellStyle(s, 0, 5)
 		if rgb.Fg != (vt.Color{Kind: vt.ColorRGB, R: 10, G: 20, B: 30}) || rgb.Bg != (vt.Color{Kind: vt.ColorRGB, R: 40, G: 50, B: 60}) {
 			t.Errorf("mode %v: the true-colour cell arrived as %+v", mode, rgb)
+		}
+		// An underlined blank at the end of the text, which is how Accolade marks a co-writer's
+		// cursor after the last character of a line: a blank is easy to lose as "nothing there".
+		if end := cellStyle(s, 0, 8); end.Underline != vt.UnderlineSingle || !end.Bold || end.Bg != (vt.Color{Kind: vt.ColorRGB, B: 255}) {
+			t.Errorf("mode %v: the underlined blank after the text arrived as %+v", mode, end)
 		}
 	})
 }
