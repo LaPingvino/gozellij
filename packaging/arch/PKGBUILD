@@ -15,7 +15,7 @@ pkgdesc="gozellij - a host-native process fabric with a terminal UI, in Go (repl
 arch=('x86_64' 'aarch64')
 url="https://github.com/LaPingvino/gozellij"
 license=('MIT')
-depends=('glibc')
+depends=('glibc')  # PIE needs its dynamic loader; pure Go otherwise (CGO_ENABLED=0)
 makedepends=('go' 'git')
 provides=('gozellij')
 conflicts=('gozellij' 'gezellij-git' 'gezellij')
@@ -32,7 +32,7 @@ pkgver() {
 build() {
     cd "${srcdir}/gozellij"
     export CGO_ENABLED=0
-    export GOFLAGS="-trimpath -mod=readonly -modcacherw"
+    export GOFLAGS="-buildmode=pie -trimpath -mod=readonly -modcacherw"
     go build -ldflags "-s -w -X main.Version=${pkgver}" -o build/gozellij ./cmd/gozellij
     go build -ldflags "-s -w -X main.Version=${pkgver}" -o build/gozellijd ./cmd/gozellijd
 }
