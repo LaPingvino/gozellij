@@ -42,14 +42,29 @@ func (l *lockedWriter) Write(p []byte) (int, error) {
 // whether it did. A tick that lands inside one has to wait: the terminal would take the status
 // line's first ESC as the end of the half-read sequence and draw the rest of it as text - which a
 // TUI that redraws only what changed then leaves on the screen.
-func (l *lockedWriter) between(f func(io.Writer)) bool {
+//
+// With force it runs f regardless, cancelling the sequence first with CAN: for a stream that has
+// stopped inside one, whose end is not coming, so that the status line is not held up for ever.
+func (l *lockedWriter) between(force bool, f func(io.Writer)) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	if l.seq.mid() {
-		return false
+		if !force {
+			return false
+		}
+		_, _ = io.WriteString(l.w, "\x18")
+		l.seq = streamState{}
 	}
 	f(l.w)
 	return true
+}
+
+// midSequence reports whether the stream is inside a sequence now. A hint, for not doing work
+// that between would refuse; between is what decides.
+func (l *lockedWriter) midSequence() bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.seq.mid()
 }
 
 // streamState is how far into an escape sequence, or a UTF-8 character, a stream has got: the
@@ -174,8 +189,10 @@ type statusPainter struct {
 	stop chan struct{}
 	done chan struct{}
 	once sync.Once
-	// retrying is set while a paint that had to wait is scheduled. See later.
+	// retrying is set while a paint that had to wait is scheduled, and waits counts the waits
+	// since the last paint. See later.
 	retrying atomic.Bool
+	waits    atomic.Int32
 
 	// mu guards the message, which is written by whoever has something to say and read by the
 	// painting goroutine.
@@ -360,7 +377,7 @@ func (p *statusPainter) reserve() {
 	//
 	// Only between sequences, like paint. Skipped inside one rather than waited for: on a resize
 	// the paint after it sets the region again, and at the start nothing has been written yet.
-	p.out.between(func(w io.Writer) {
+	p.out.between(false, func(w io.Writer) {
 		_, rows := p.size()
 		if rows < 2 {
 			return
@@ -387,13 +404,22 @@ func (p *statusPainter) paint() {
 	// status line can be drawn on at all - accepted rather than hidden, because avoiding it
 	// needs a size read outside the lock, and an unlocked size read is the defect this whole
 	// arrangement exists to prevent.
+	//
+	// Not while the stream is inside a sequence: the paint would have to wait anyway, and the
+	// query is a connection to the daemon - asked on every retry, that was fifty a second for as
+	// long as a stream stayed stopped inside one.
+	force := p.waits.Load() >= statusWaits
+	if !force && p.out.midSequence() {
+		p.later()
+		return
+	}
 	ctx := p.info()
 	ctx.Prefix = p.cfg.Prefix
 
 	if p.cfg.Where == status.Title {
 		// OSC 2. Nothing can draw over a title bar, which is the whole appeal; the cost is that
 		// you only see it if your terminal shows one.
-		if !p.out.between(func(w io.Writer) {
+		if !p.out.between(force, func(w io.Writer) {
 			// The size is not used to build this sequence - a title has no width - but it is
 			// still asked for, because this file's rule is that nothing draws on a terminal
 			// whose size cannot be learned. Say() says so at the top and routes to stderr
@@ -405,6 +431,8 @@ func (p *statusPainter) paint() {
 			fmt.Fprintf(w, "\x1b]2;%s\x07", status.Render(ctx, p.cfg.Left, p.cfg.Right, 0))
 		}) {
 			p.later()
+		} else {
+			p.waits.Store(0)
 		}
 		return
 	}
@@ -413,7 +441,7 @@ func (p *statusPainter) paint() {
 	msg, said := p.message, p.said
 	p.mu.Unlock()
 
-	if !p.out.between(func(w io.Writer) {
+	if !p.out.between(force, func(w io.Writer) {
 		// The size is read here, under the lock, for the reason given in reserve - and the line
 		// is rendered from it here too, because the width it is trimmed to has to be the width
 		// of the screen it is about to be written to. Only p.info() stays outside: it can be
@@ -433,6 +461,8 @@ func (p *statusPainter) paint() {
 		fmt.Fprintf(w, "\x1b7\x1b[1;%dr\x1b[%d;1H\x1b[2K\x1b[7m%s\x1b[0m\x1b8", rows-1, rows, line)
 	}) {
 		p.later()
+	} else {
+		p.waits.Store(0)
 	}
 }
 
@@ -440,11 +470,18 @@ func (p *statusPainter) paint() {
 // rest of a sequence cut between two frames is in the very next one.
 const statusRetry = 20 * time.Millisecond
 
+// statusWaits is how many times a paint waits before deciding the end is not coming - a program
+// stopped, or killed, halfway through writing one - and cancels the sequence to paint anyway.
+// Half a second: far longer than the gap between two frames of one write, and short enough that
+// the status line does not freeze.
+const statusWaits = 25
+
 // later paints again shortly, once: see lockedWriter.between.
 func (p *statusPainter) later() {
 	if p.retrying.Swap(true) {
 		return
 	}
+	p.waits.Add(1)
 	time.AfterFunc(statusRetry, func() {
 		p.retrying.Store(false)
 		p.Repaint()

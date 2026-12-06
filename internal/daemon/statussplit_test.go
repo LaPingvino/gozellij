@@ -3,7 +3,10 @@ package daemon
 import (
 	"bytes"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/LaPingvino/gozellij/internal/status"
 	"github.com/LaPingvino/gozellij/internal/vt/grid"
@@ -63,4 +66,56 @@ func rowString(term *grid.Term, r int) string {
 		b.WriteString(c.Content)
 	}
 	return b.String()
+}
+
+// A stream that stops inside a sequence - a program killed halfway through writing one, or a
+// lone ESC at the end of a `cat` - has no end coming. The status line waited for it for ever,
+// asking the daemon for its widgets fifty times a second while it did. It gives up after a while,
+// cancels the sequence, paints, and asks only when it paints.
+func TestTheStatusLineDoesNotWaitForeverForAnEndThatIsNotComing(t *testing.T) {
+	var (
+		mu    sync.Mutex
+		buf   bytes.Buffer
+		asked atomic.Int32
+	)
+	out := &lockedWriter{w: writerFunc(func(b []byte) (int, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		return buf.Write(b)
+	})}
+	p := &statusPainter{
+		out:    out,
+		cfg:    status.Config{Where: status.Bottom, Left: status.DefaultLeft},
+		sizeOf: func() (int, int) { return 40, 5 },
+		info: func() status.Context {
+			asked.Add(1)
+			return status.Context{Service: "svc"}
+		},
+		stop: make(chan struct{}),
+	}
+	defer close(p.stop)
+	_, _ = out.Write([]byte("text\x1b"))
+	p.paint()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		mu.Lock()
+		drawn := strings.Contains(buf.String(), "\x18") && strings.Contains(buf.String(), "[svc]")
+		mu.Unlock()
+		if drawn {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("the status line was never drawn: %q", buf.String())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if n := asked.Load(); n > 2 {
+		t.Errorf("the daemon was asked %d times for one status line", n)
+	}
+	// And the next paint, with nothing cut off, goes straight ahead.
+	p.paint()
+	if n := p.waits.Load(); n != 0 {
+		t.Errorf("waits = %d after painting, want 0", n)
+	}
 }
