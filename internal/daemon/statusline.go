@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/signal"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -19,16 +20,122 @@ import (
 // Two things draw there now - the service's output and the status line - and without this they
 // interleave mid-escape-sequence, which is not a glitch but a corrupted screen: half a cursor
 // movement followed by half a colour change is a sequence the terminal will happily obey.
+//
+// The lock keeps the status line out of the middle of one write. It cannot keep it out from
+// between two, and the service's output arrives in frames cut wherever a pty read ended - so a
+// frame can end inside an escape sequence and the next one finish it. seq follows the stream far
+// enough to know when that is, so the status line can wait for the end (see between).
 type lockedWriter struct {
-	mu sync.Mutex
-	w  io.Writer
+	mu  sync.Mutex
+	w   io.Writer
+	seq streamState
 }
 
 func (l *lockedWriter) Write(p []byte) (int, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	l.seq.feed(p)
 	return l.w.Write(p)
 }
+
+// between runs f with the terminal to itself if the stream is between sequences, and reports
+// whether it did. A tick that lands inside one has to wait: the terminal would take the status
+// line's first ESC as the end of the half-read sequence and draw the rest of it as text - which a
+// TUI that redraws only what changed then leaves on the screen.
+func (l *lockedWriter) between(f func(io.Writer)) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.seq.mid() {
+		return false
+	}
+	f(l.w)
+	return true
+}
+
+// streamState is how far into an escape sequence, or a UTF-8 character, a stream has got: the
+// terminal's parser state, as far as anything written between two writes needs to know it.
+type streamState struct {
+	state uint8
+	osc   bool // the string is an OSC, which BEL also ends
+	utf8  int  // continuation bytes still to come
+}
+
+const (
+	sGround uint8 = iota
+	sEsc
+	sEscInter // ESC and an intermediate byte, waiting for the final one: ESC ( B
+	sCSI
+	sStr // OSC, DCS, SOS, PM, APC: to BEL (OSC only) or ST
+)
+
+func (s *streamState) feed(p []byte) {
+	for _, c := range p {
+		if c == 0x18 || c == 0x1a {
+			// CAN and SUB end any sequence, wherever they are.
+			s.state, s.utf8 = sGround, 0
+			continue
+		}
+		switch s.state {
+		case sGround:
+			if s.utf8 > 0 && c&0xc0 == 0x80 {
+				s.utf8--
+				continue
+			}
+			s.utf8 = 0
+			switch {
+			case c == 0x1b:
+				s.state = sEsc
+			case c >= 0xc2 && c <= 0xdf:
+				s.utf8 = 1
+			case c >= 0xe0 && c <= 0xef:
+				s.utf8 = 2
+			case c >= 0xf0 && c <= 0xf4:
+				s.utf8 = 3
+			}
+		case sEsc:
+			switch {
+			case c == '[':
+				s.state = sCSI
+			case c == ']':
+				s.state, s.osc = sStr, true
+			case c == 'P' || c == 'X' || c == '^' || c == '_':
+				s.state, s.osc = sStr, false
+			case c >= 0x20 && c <= 0x2f:
+				s.state = sEscInter
+			case c < 0x20:
+				// Another ESC starts again; any other control is carried out and the sequence
+				// goes on.
+			default:
+				s.state = sGround
+			}
+		case sEscInter:
+			switch {
+			case c == 0x1b:
+				s.state = sEsc
+			case c >= 0x30 && c <= 0x7e:
+				s.state = sGround
+			}
+		case sCSI:
+			switch {
+			case c == 0x1b:
+				s.state = sEsc
+			case c >= 0x40 && c <= 0x7e:
+				s.state = sGround
+			}
+		case sStr:
+			switch {
+			case c == 0x07 && s.osc:
+				s.state = sGround
+			case c == 0x1b:
+				// The ESC of ST - the backslash after it ends the sequence from sEsc - or one
+				// that ends the string by starting something else.
+				s.state = sEsc
+			}
+		}
+	}
+}
+
+func (s *streamState) mid() bool { return s.state != sGround || s.utf8 > 0 }
 
 // atomically runs f with the terminal to itself.
 func (l *lockedWriter) atomically(f func(io.Writer)) {
@@ -67,6 +174,8 @@ type statusPainter struct {
 	stop chan struct{}
 	done chan struct{}
 	once sync.Once
+	// retrying is set while a paint that had to wait is scheduled. See later.
+	retrying atomic.Bool
 
 	// mu guards the message, which is written by whoever has something to say and read by the
 	// painting goroutine.
@@ -248,7 +357,10 @@ func (p *statusPainter) reserve() {
 	// scrolling region is set for a screen that no longer exists. Holding the lock does not stop
 	// the terminal being resized, but it does stop the gap being wide enough to matter, and it
 	// costs one ioctl on a path that already writes to the terminal.
-	p.out.atomically(func(w io.Writer) {
+	//
+	// Only between sequences, like paint. Skipped inside one rather than waited for: on a resize
+	// the paint after it sets the region again, and at the start nothing has been written yet.
+	p.out.between(func(w io.Writer) {
 		_, rows := p.size()
 		if rows < 2 {
 			return
@@ -281,7 +393,7 @@ func (p *statusPainter) paint() {
 	if p.cfg.Where == status.Title {
 		// OSC 2. Nothing can draw over a title bar, which is the whole appeal; the cost is that
 		// you only see it if your terminal shows one.
-		p.out.atomically(func(w io.Writer) {
+		if !p.out.between(func(w io.Writer) {
 			// The size is not used to build this sequence - a title has no width - but it is
 			// still asked for, because this file's rule is that nothing draws on a terminal
 			// whose size cannot be learned. Say() says so at the top and routes to stderr
@@ -291,7 +403,9 @@ func (p *statusPainter) paint() {
 				return
 			}
 			fmt.Fprintf(w, "\x1b]2;%s\x07", status.Render(ctx, p.cfg.Left, p.cfg.Right, 0))
-		})
+		}) {
+			p.later()
+		}
 		return
 	}
 
@@ -299,7 +413,7 @@ func (p *statusPainter) paint() {
 	msg, said := p.message, p.said
 	p.mu.Unlock()
 
-	p.out.atomically(func(w io.Writer) {
+	if !p.out.between(func(w io.Writer) {
 		// The size is read here, under the lock, for the reason given in reserve - and the line
 		// is rendered from it here too, because the width it is trimmed to has to be the width
 		// of the screen it is about to be written to. Only p.info() stays outside: it can be
@@ -317,6 +431,23 @@ func (p *statusPainter) paint() {
 		// reset it), go to the last row, draw, and put the cursor back. The service never sees
 		// any of this: it is written to the terminal, not to the pty.
 		fmt.Fprintf(w, "\x1b7\x1b[1;%dr\x1b[%d;1H\x1b[2K\x1b[7m%s\x1b[0m\x1b8", rows-1, rows, line)
+	}) {
+		p.later()
+	}
+}
+
+// statusRetry is how soon a paint that had to wait for the end of a sequence tries again. The
+// rest of a sequence cut between two frames is in the very next one.
+const statusRetry = 20 * time.Millisecond
+
+// later paints again shortly, once: see lockedWriter.between.
+func (p *statusPainter) later() {
+	if p.retrying.Swap(true) {
+		return
+	}
+	time.AfterFunc(statusRetry, func() {
+		p.retrying.Store(false)
+		p.Repaint()
 	})
 }
 
@@ -330,6 +461,13 @@ func (p *statusPainter) clear() {
 		_, rows := p.size()
 		if rows == 0 {
 			return
+		}
+		if p.out.seq.mid() {
+			// Leaving for good, so there is no end of the sequence to wait for: CAN cancels it,
+			// or the terminal takes this as its end and the shell that comes back finds the
+			// rest of it on the screen.
+			_, _ = io.WriteString(w, "\x18")
+			p.out.seq = streamState{}
 		}
 		// The region reset goes *inside* the save and restore. DECSTBM homes the cursor like
 		// any other DECSTBM, so resetting after the restore undid it: every detach put the
