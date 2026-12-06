@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 
@@ -121,5 +122,71 @@ func TestTUIFitCursorShapeComesBackAndIsTakenAway(t *testing.T) {
 		}
 		// Read by the terminal a moment after the client has gone, so waited for.
 		s.Until("the terminal's own cursor back after the detach", func() bool { return bShape(s) == 0 })
+	})
+}
+
+// A TUI learns its size from the pty and hears about a change from SIGWINCH, which the kernel
+// sends when the pty is resized. Both have to follow the terminal attached: when it is resized,
+// and when an attach comes back from a different one - the Chromebook that rebooted and opened a
+// window of another size. The status row is the terminal's last, so the service has one less.
+func TestTUIFitTheServiceHearsEverySizeItIsGiven(t *testing.T) {
+	screenEnv(t)
+	_, _, sock := newTestDaemon(t)
+	addRunning(t, sock, "sizer", "sh", "-c",
+		`trap 'printf "WINCH %s\r\n" "$(stty size)"' WINCH; while :; do sleep 0.05; done`)
+
+	bothModes(t, func(t *testing.T, mode RenderMode) {
+		// Sizes of each mode's own, or the second mode would find the first one's lines in the
+		// replay and pass for nothing.
+		w := 50
+		if mode == RenderOn {
+			w = 51
+		}
+		first := attachScreen(t, sock, "sizer", w, 12, AttachOptions{Replay: true, Mode: mode})
+		first.Shows(fmt.Sprintf("WINCH 11 %d", w))
+		first.Resize(w+14, 18)
+		first.Shows(fmt.Sprintf("WINCH 17 %d", w+14))
+		first.Prefix('d')
+		if err := first.Ended(); err != nil {
+			t.Fatalf("detach: %v", err)
+		}
+
+		again := attachScreen(t, sock, "sizer", w+40, 30, AttachOptions{Replay: true, Mode: mode})
+		again.Shows(fmt.Sprintf("WINCH 29 %d", w+40))
+	})
+}
+
+// What a terminal sends for the keys Accolade uses, and for the mouse, focus and a paste, reaches
+// the service byte for byte in both modes. Ctrl+S included: the service's pty in raw mode is
+// what decides about flow control, not the attach.
+func TestTUIFitKeysMouseFocusAndPasteReachTheService(t *testing.T) {
+	screenEnv(t)
+	_, _, sock := newTestDaemon(t)
+	addRunning(t, sock, "keys", "sh", "-c", `stty raw -echo; printf 'READY\r\n'; exec cat -v`)
+
+	keys := []struct{ name, in, shown string }{
+		{"Alt+Up", "\x1b[1;3A", "^[[1;3A"},
+		{"Shift+Alt+Down", "\x1b[1;4B", "^[[1;4B"},
+		{"F8", "\x1b[19~", "^[[19~"},
+		{"Shift+F8", "\x1b[19;2~", "^[[19;2~"},
+		{"F10", "\x1b[21~", "^[[21~"},
+		{"Ctrl+S", "\x13", "^S"},
+		{"a click", "\x1b[<0;5;3M", "^[[<0;5;3M"},
+		{"focus", "\x1b[I", "^[[I"},
+		{"a paste", "\x1b[200~hi\x1b[201~", "^[[200~hi^[[201~"},
+	}
+	bothModes(t, func(t *testing.T, mode RenderMode) {
+		s := attachScreen(t, sock, "keys", 120, 12, AttachOptions{Replay: true, Mode: mode})
+		s.Shows("READY")
+		mark := fmt.Sprintf("<%v>", mode)
+		s.Type(mark)
+		want := mark
+		for _, k := range keys {
+			s.Type(k.in)
+			want += k.shown
+		}
+		s.Until("every key, in order", func() bool {
+			return strings.Contains(strings.ReplaceAll(s.Text(), "\n", ""), want)
+		})
 	})
 }
