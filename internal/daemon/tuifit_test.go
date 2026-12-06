@@ -102,3 +102,24 @@ while read x; do printf '\033]52;c;`+fresh+`\033\\COPIED-NOW\r\n'; done`)
 		}
 	})
 }
+
+// A program that edits with a bar sets the shape once, at startup. A byte-pipe attach that
+// arrives later used to show the terminal's own block, and a detach left the bar in the shell it
+// returned to; the rendered attach already did both.
+func TestTUIFitCursorShapeComesBackAndIsTakenAway(t *testing.T) {
+	screenEnv(t)
+	_, _, sock := newTestDaemon(t)
+	addRunning(t, sock, "editor", "sh", "-c", `printf '\033[?1049h\033[6 qEDITING\r\n'; exec cat`)
+
+	bothModes(t, func(t *testing.T, mode RenderMode) {
+		s := attachScreen(t, sock, "editor", 40, 6, AttachOptions{Replay: true, Mode: mode})
+		s.Shows("EDITING")
+		s.Until("the bar the program asked for", func() bool { return bShape(s) == 6 })
+		s.Prefix('d')
+		if err := s.Ended(); err != nil {
+			t.Fatalf("detach: %v", err)
+		}
+		// Read by the terminal a moment after the client has gone, so waited for.
+		s.Until("the terminal's own cursor back after the detach", func() bool { return bShape(s) == 0 })
+	})
+}

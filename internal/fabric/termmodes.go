@@ -31,6 +31,7 @@ type TermModes struct {
 	mu     sync.Mutex
 	on     map[int]bool // tracked private modes that differ from their default
 	keypad bool         // DECKPAM (ESC =), application keypad
+	shape  int          // DECSCUSR (CSI Ps SP q), the cursor's shape; 0 is the terminal's default
 	carry  []byte       // an escape sequence cut off at the end of the last Feed
 }
 
@@ -101,7 +102,21 @@ func (t *TermModes) escape(p []byte) (int, bool) {
 		return 0, false
 	}
 	if p[2] != '?' {
-		return 2, true // some other CSI; the scan goes on from inside it, which is harmless
+		// The cursor's shape, CSI Ps SP q: a program that edits with a bar and a terminal that
+		// arrives showing a block. Any other CSI is skipped from its third byte; the scan goes on
+		// from inside it, which is harmless.
+		k := 2
+		for k < len(p) && p[k] >= '0' && p[k] <= '9' {
+			k++
+		}
+		switch {
+		case k == len(p) || k+1 == len(p) && p[k] == ' ':
+			return 0, false
+		case p[k] == ' ' && p[k+1] == 'q':
+			t.shape, _ = strconv.Atoi(string(p[2:k])) // empty is 0, the default
+			return k + 2, true
+		}
+		return 2, true
 	}
 	k := 3
 	for k < len(p) && (p[k] >= '0' && p[k] <= '9' || p[k] == ';') {
@@ -155,6 +170,9 @@ func (t *TermModes) Preamble() []byte {
 	if t.keypad {
 		b.WriteString("\x1b=")
 	}
+	if t.shape != 0 {
+		b.WriteString("\x1b[" + strconv.Itoa(t.shape) + " q")
+	}
 	return b.Bytes()
 }
 
@@ -172,7 +190,10 @@ func (t *TermModes) Reset() []byte {
 	if t.keypad {
 		b.WriteString("\x1b>")
 	}
-	t.on, t.keypad, t.carry = nil, false, t.carry[:0]
+	if t.shape != 0 {
+		b.WriteString("\x1b[0 q")
+	}
+	t.on, t.keypad, t.shape, t.carry = nil, false, 0, t.carry[:0]
 	return b.Bytes()
 }
 
