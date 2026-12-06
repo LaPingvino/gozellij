@@ -542,6 +542,12 @@ func renderedSession(socket string, first *Client, service string, input *termin
 			// internal/vt/render), and an optimisation that cannot be shown to optimise anything
 			// is a claim with code attached.
 			applyEvent(socket, ev, events, note, screen.ColourAnswer, input.label)
+			// A clipboard write goes to the terminal from whichever pane made it, focused or not:
+			// copying is something the user asked for, and the keyboard may have moved on by the
+			// time it arrives. The daemon has already taken old ones out of the replay.
+			if clip, ok := ev.pane.term.TakeClipboard(); ok {
+				screen.SetClipboard(clip)
+			}
 
 			// Natural death. When the process in a pane exits, the pane goes - the way `exit`
 			// or Ctrl-D closes a pane in every other multiplexer. It used to stay on screen with

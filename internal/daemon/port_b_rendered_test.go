@@ -130,12 +130,12 @@ func TestPortBPickerIsVisibleAndStaysUp(t *testing.T) {
 func TestPortBUnimplementedSequenceIsSaid(t *testing.T) {
 	screenEnv(t)
 	_, _, sock := newTestDaemon(t)
-	// OSC 52, a clipboard write, which the emulator does not implement (see the note in
-	// acceptance.sh: it must stay something on the list in internal/vt/grid/probe_test.go).
-	addRunning(t, sock, "exotic", "sh", "-c", `printf '\033]52;c;aGVsbG8=\007clipboard\r\n'; exec sleep 60`)
+	// OSC 133, a semantic prompt mark, which the emulator deliberately does not carry (see
+	// docs/REPLACING_GEZELLIJ.md). This was OSC 52 until the clipboard was carried.
+	addRunning(t, sock, "exotic", "sh", "-c", `printf '\033]133;A\007marked\r\n'; exec sleep 60`)
 
 	s := attachScreen(t, sock, "exotic", 70, 6, AttachOptions{Replay: true, Mode: RenderOn})
-	s.Shows("clipboard")
+	s.Shows("marked")
 	// an unimplemented sequence is said out loud rather than silently dropped
 	s.BottomShows("does not implement")
 }

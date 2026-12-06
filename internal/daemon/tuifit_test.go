@@ -71,3 +71,34 @@ func bothModes(t *testing.T, f func(t *testing.T, mode RenderMode)) {
 		t.Run(m.name, func(t *testing.T) { f(t, m.mode) })
 	}
 }
+
+// Accolade's :edit-together puts the link to share on the clipboard with OSC 52, the only way a
+// program reached over ssh has to the clipboard of the machine the user sits at. The byte pipe
+// passes it; the rendered attach dropped it and drew its terminator's backslash instead. And a
+// copy made before an attach is not made again by it: replaying it put old text back on the
+// clipboard, over whatever the user had copied since, every time they came back.
+func TestTUIFitClipboardWritesReachTheTerminalOnceAndAreNotReplayed(t *testing.T) {
+	screenEnv(t)
+	_, _, sock := newTestDaemon(t)
+	// base64 of OLD-COPY and NEW-COPY.
+	const old, fresh = "T0xELUNPUFk=", "TkVXLUNPUFk="
+	addRunning(t, sock, "copier", "sh", "-c", `stty -echo; printf '\033]52;c;`+old+`\033\\COPIED-BEFORE\r\n'
+while read x; do printf '\033]52;c;`+fresh+`\033\\COPIED-NOW\r\n'; done`)
+
+	bothModes(t, func(t *testing.T, mode RenderMode) {
+		s, raw := cAttachRecorded(t, sock, "copier", 40, 6, AttachOptions{Replay: true, Mode: mode})
+		s.Shows("COPIED-BEFORE")
+		s.Type("\r")
+		s.Shows("COPIED-NOW")
+		s.Until("the new copy passed to the terminal", func() bool { return raw.Has(fresh) })
+		if n := strings.Count(raw.String(), "\x1b]52;c;"+fresh+"\x1b\\"); n != 1 {
+			t.Errorf("the copy reached the terminal %d times, want once: %q", n, raw.String())
+		}
+		if raw.Has(old) {
+			t.Errorf("the copy made before the attach was made again by it")
+		}
+		if strings.Contains(s.Text(), `\`) {
+			t.Errorf("a backslash on the screen:\n%s", s.Text())
+		}
+	})
+}

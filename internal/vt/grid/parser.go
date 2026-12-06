@@ -1,6 +1,7 @@
 package grid
 
 import (
+	"bytes"
 	"fmt"
 	"strconv"
 	"strings"
@@ -29,8 +30,10 @@ type parser struct {
 	params   []byte
 	inter    []byte
 	utf8     []byte
-	// oscBuf collects an operating-system command until its terminator.
-	oscBuf []byte
+	// oscBuf collects an operating-system command until its terminator, and oscLong says it
+	// ran past what is kept of one.
+	oscBuf  []byte
+	oscLong bool
 	// charsetSlot is which of G0 and G1 the sequence being parsed is about.
 	charsetSlot int
 	// invalid marks bytes that turned out not to be a character. The replacement is drawn at the
@@ -848,8 +851,18 @@ func (p *parser) osc(t *Term, c byte) {
 		// is a buffer filled by whatever a service chooses to send: an OSC that never terminates
 		// would otherwise grow until the process died, which is a denial of service written by
 		// accident.
-		if len(p.oscBuf) < 1024 {
+		//
+		// A clipboard write gets more room than a title: its body is the copied text in base64,
+		// and cutting it short would put a different text on the clipboard than the one copied.
+		// Past even that it is dropped whole, never truncated.
+		limit := maxOSC
+		if bytes.HasPrefix(p.oscBuf, []byte("52;")) {
+			limit = MaxClipboard
+		}
+		if len(p.oscBuf) < limit {
 			p.oscBuf = append(p.oscBuf, c)
+		} else {
+			p.oscLong = true
 		}
 	}
 }
@@ -952,7 +965,8 @@ func (p *parser) finishStr(t *Term) {
 func (p *parser) finishOSC(t *Term) {
 	p.state = ground
 	cmd := string(p.oscBuf)
-	p.oscBuf = p.oscBuf[:0]
+	long := p.oscLong
+	p.oscBuf, p.oscLong = p.oscBuf[:0], false
 	num, arg, ok := strings.Cut(cmd, ";")
 	if !ok {
 		return
@@ -1009,11 +1023,56 @@ func (p *parser) finishOSC(t *Term) {
 			}
 		}
 		t.dir = arg
+	case "52":
+		// The clipboard: OSC 52 ; selections ; base64. A program in a terminal has no other way
+		// to reach the clipboard of the machine the user is sitting at, which over ssh is the
+		// only clipboard that matters - Accolade's :edit-together puts the link to share there.
+		// A byte pipe hands it to the terminal; this grid keeps the latest for whoever draws it
+		// to pass on (TakeClipboard).
+		//
+		// Never a query ("?"): answering would hand the user's clipboard to whatever runs in the
+		// pane, which tmux also refuses by default. And only what can be written out again
+		// verbatim, since the body goes back into a sequence the renderer builds.
+		sel, data, ok := strings.Cut(arg, ";")
+		switch {
+		case long:
+			t.noteUnknown("OSC 52 longer than gozellij keeps")
+		case !ok || data == "?":
+			t.noteUnknown("OSC 52 clipboard query")
+		case !validClipboard(sel, data):
+			t.noteUnknown("OSC 52 that is not base64")
+		default:
+			t.clipboard = arg
+		}
 	case "0", "2":
 		// 0 sets the icon name and the title, 2 sets the title. Nothing here distinguishes them,
 		// because nothing downstream of it does either.
 		t.title = arg
 	}
+}
+
+// maxOSC is how much of an operating-system command is kept: a title, a directory, a link.
+const maxOSC = 1024
+
+// MaxClipboard is the longest OSC 52 body passed on, which is about 750 KiB of copied text. A
+// clipboard write longer than this is dropped and said to be, rather than cut short.
+const MaxClipboard = 1 << 20
+
+// validClipboard reports whether an OSC 52 write is what the sequence allows: selections from
+// the set xterm names, and a body of base64 (or empty, which clears the clipboard).
+func validClipboard(sel, data string) bool {
+	for i := 0; i < len(sel); i++ {
+		if !strings.ContainsRune("cpqs01234567", rune(sel[i])) {
+			return false
+		}
+	}
+	for i := 0; i < len(data); i++ {
+		c := data[i]
+		if !(c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '+' || c == '/' || c == '=') {
+			return false
+		}
+	}
+	return true
 }
 
 // extendedColor reads the 5;N and 2;R;G;B forms of SGR 38 and 48, returning how many parameters it

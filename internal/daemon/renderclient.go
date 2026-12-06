@@ -429,6 +429,17 @@ func (s *renderedScreen) applyModes(want map[int]bool) {
 	}
 }
 
+// SetClipboard passes a clipboard write (OSC 52, "selections;base64") to the terminal.
+//
+// A byte pipe does this by not looking; a client that reads the stream has to do it or the copy
+// goes nowhere, and over ssh the terminal is the only way a program reaches the clipboard of the
+// machine the user is sitting at.
+func (s *renderedScreen) SetClipboard(clip string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	fmt.Fprintf(s.out, "\x1b]52;%s\x1b\\", clip)
+}
+
 // applyTitle tells the terminal what to call itself, when that has changed.
 //
 // The focused pane's, because a window has one title and the keyboard is in one pane. Falls back
