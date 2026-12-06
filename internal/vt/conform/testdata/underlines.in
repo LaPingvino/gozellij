@@ -1,0 +1,13 @@
+# size 30x6
+# Underlines with a style and a colour of their own, the way tcell writes them: colons for the
+# style (4:3 is curly) and for the colour (58:2::R:G:B), which a parser that knows only semicolons
+# reads as 0 - a reset that switches off everything the cell had. 21 is a double underline, 24
+# takes any kind away, 59 takes the colour away. Row 4 is the semicolon spellings, where the 5 of
+# 58;5;N must not turn on blink. Row 5 is a coloured line around a blank, which is how Accolade
+# marks a co-writer's cursor at the end of a line.
+\e[H\e[1;4:3mCURL\e[4:2mDBL\e[4:0mOFF\e[0m
+\e[2;1H\e[4;58:2::255:0:0mRED\e[58:5:21mIDX\e[59mDEF\e[24mNO\e[0m
+\e[3;1H\e[21mTWO\e[4:4mDOT\e[4:5mDASH\e[4:1mONE\e[0m
+\e[4;1H\e[4;58;5;9mSEMI\e[58;2;0;128;0mGRN\e[0m
+\e[5;1Hend\e[4;58:2::0:0:255m \e[0m
+\e[6;1H\e[38:2::10:20:30;48:2:40:50:60mRGB\e[0m
