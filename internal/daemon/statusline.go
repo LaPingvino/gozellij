@@ -27,18 +27,27 @@ import (
 // enough to know when that is, so the status line can wait for the end (see between).
 //
 // guard keeps the service's bytes off the status row once a painter has reserved it, and erased
-// is told, without blocking, when they have wiped the row instead. See regionGuard.
+// is told, without blocking, when they have wiped the row instead. See regionGuard. rows is the
+// terminal's height, asked on every write rather than remembered: after a resize the service is
+// told its new size at once, and its redraw for a taller screen, clamped to the old height, would
+// fold every row below it onto one. nil while nothing is reserved.
 type lockedWriter struct {
 	mu     sync.Mutex
 	w      io.Writer
 	seq    streamState
 	guard  regionGuard
 	erased chan<- struct{}
+	rows   func() int
 }
 
 func (l *lockedWriter) Write(p []byte) (int, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
+	if l.rows != nil {
+		l.guardRows(l.rows())
+	} else {
+		l.guard.bottom = 0
+	}
 	if l.guard.bottom == 0 && l.guard.idle() {
 		l.seq.feed(p)
 		return l.w.Write(p)
@@ -193,12 +202,15 @@ func (l *lockedWriter) atomically(f func(io.Writer)) {
 // It works by reserving the last row with a scrolling region (DECSTBM): the service's output
 // scrolls inside rows 1..n-1 and row n is ours. This needs no terminal emulator, which is the
 // whole reason it is possible at all in a program that proxies bytes - but it is also the reason
-// it is not perfect. A full-screen program sets its own scrolling region and uses the whole
-// screen, so vim and top will draw over the line and reset the region when they exit. The region
-// is re-asserted on every repaint, so the line comes back by itself within a tick.
+// it needs help. A program can reset the region, set one of its own, or move to a row it was never
+// told about, and for as long as only the repaint put things right, the line was typed over
+// between two ticks. The service's bytes now pass a regionGuard on their way to the terminal,
+// which keeps them inside the region; what it cannot keep out - a cleared screen, the alternate
+// one - erases the line rather than drawing on it, and is repainted at once.
 //
-// That is the honest state of it, and it is the thing a terminal emulator would fix properly by
-// owning the grid.
+// What remains is the thing a terminal emulator fixes properly by owning the grid: a program
+// drawn for another size (two attaches of different heights) keeps its rows, but its layout is
+// still the other size's.
 // statusQueryTimeout bounds one status query. See StatusContext.
 const statusQueryTimeout = 1500 * time.Millisecond
 
@@ -405,10 +417,9 @@ func (p *statusPainter) reserve() {
 		return
 	}
 	// The guard first, and whether or not the region can be set now: the service's next bytes
-	// must be kept to the new size even if they arrive before the region does.
+	// must be kept to the terminal's size even if they arrive before the region does.
 	p.out.atomically(func(io.Writer) {
-		_, rows := p.size()
-		p.out.guardRows(rows)
+		p.out.rows = func() int { _, rows := p.size(); return rows }
 	})
 	// The size is read inside the lock, with the write that uses it.
 	//
@@ -493,7 +504,6 @@ func (p *statusPainter) paint() {
 		if cols == 0 || rows < 2 {
 			return
 		}
-		p.out.guardRows(rows)
 		bar := func(width int) string { return status.Render(ctx, p.cfg.Left, p.cfg.Right, width) }
 		line := bar(cols)
 		if msg != "" && time.Since(said) < messageLinger {
@@ -557,7 +567,7 @@ func (p *statusPainter) clear() {
 	}
 	p.out.atomically(func(w io.Writer) {
 		// The row is given back, so the service's output goes through as it is again.
-		p.out.guard.bottom = 0
+		p.out.rows, p.out.guard.bottom = nil, 0
 		_, rows := p.size()
 		if rows == 0 {
 			return

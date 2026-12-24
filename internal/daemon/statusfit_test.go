@@ -94,6 +94,30 @@ func TestTheServiceCannotReachTheStatusRow(t *testing.T) {
 	}
 }
 
+// The guard follows the terminal's size at once. A resize tells the service its new size straight
+// away, while the painter may still be waiting on a status query, and the redraw for a taller
+// screen must not be clamped to the height it had before.
+func TestTheGuardFollowsAResizeBeforeThePainterDoes(t *testing.T) {
+	cols, rows := 40, 10
+	screen := grid.New(40, 20)
+	out := &lockedWriter{w: screen}
+	p := &statusPainter{
+		out:    out,
+		sizeOf: func() (int, int) { return cols, rows },
+		cfg:    status.Config{Where: status.Bottom, Left: []string{"session"}},
+		info:   func() status.Context { return status.Context{Service: "web"} },
+		stop:   make(chan struct{}),
+	}
+	p.reserve()
+	p.paint()
+
+	rows = 20 // the window grew; neither reserve nor paint has run since
+	_, _ = out.Write([]byte("\x1b[r\x1b[15;1Hx"))
+	if got := rowText(screen, 14); got != "x" {
+		t.Errorf("row 15 of the taller screen is %q, want \"x\"", got)
+	}
+}
+
 func rowText(g *grid.Term, row int) string {
 	var b strings.Builder
 	for _, c := range g.Snapshot()[row] {
