@@ -25,17 +25,46 @@ import (
 // between two, and the service's output arrives in frames cut wherever a pty read ended - so a
 // frame can end inside an escape sequence and the next one finish it. seq follows the stream far
 // enough to know when that is, so the status line can wait for the end (see between).
+//
+// guard keeps the service's bytes off the status row once a painter has reserved it, and erased
+// is told, without blocking, when they have wiped the row instead. See regionGuard.
 type lockedWriter struct {
-	mu  sync.Mutex
-	w   io.Writer
-	seq streamState
+	mu     sync.Mutex
+	w      io.Writer
+	seq    streamState
+	guard  regionGuard
+	erased chan<- struct{}
 }
 
 func (l *lockedWriter) Write(p []byte) (int, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.seq.feed(p)
-	return l.w.Write(p)
+	if l.guard.bottom == 0 && l.guard.idle() {
+		l.seq.feed(p)
+		return l.w.Write(p)
+	}
+	out, erased := l.guard.filter(p)
+	l.seq.feed(out)
+	if _, err := l.w.Write(out); err != nil {
+		return 0, err
+	}
+	if erased {
+		select {
+		case l.erased <- struct{}{}:
+		default:
+		}
+	}
+	return len(p), nil
+}
+
+// guardRows sets the guard for a terminal of that many rows, the last of them the status row's.
+// Called with l.mu held.
+func (l *lockedWriter) guardRows(rows int) {
+	if rows < 2 {
+		l.guard.bottom = 0
+		return
+	}
+	l.guard.bottom = rows - 1
 }
 
 // between runs f with the terminal to itself if the stream is between sequences, and reports
@@ -193,6 +222,10 @@ type statusPainter struct {
 	// since the last paint. See later.
 	retrying atomic.Bool
 	waits    atomic.Int32
+	// erased hears from the writer when the service's output has wiped the status row - a
+	// cleared screen, the alternate one - and mending is set while the repaint for it waits.
+	erased  chan struct{}
+	mending atomic.Bool
 
 	// mu guards the message, which is written by whoever has something to say and read by the
 	// painting goroutine.
@@ -240,14 +273,16 @@ func newStatusPainter(out *lockedWriter, in *os.File, cfg status.Config, info fu
 		return nil
 	}
 	p := &statusPainter{
-		out:  out,
-		in:   in,
-		fd:   int(in.Fd()),
-		cfg:  cfg,
-		info: info,
-		stop: make(chan struct{}),
-		done: make(chan struct{}),
+		out:    out,
+		in:     in,
+		fd:     int(in.Fd()),
+		cfg:    cfg,
+		info:   info,
+		stop:   make(chan struct{}),
+		done:   make(chan struct{}),
+		erased: make(chan struct{}, 1),
 	}
+	out.atomically(func(io.Writer) { out.erased = p.erased })
 	// Before the goroutine, not inside it. The replay of the service's screen begins as soon as
 	// the attach request is answered, and "the painter usually wins that race" is not an
 	// ordering. (This was claimed once in a commit message while the call was still the first
@@ -297,6 +332,8 @@ func (p *statusPainter) run() {
 		case <-winch:
 			p.reserve()
 			p.paint()
+		case <-p.erased:
+			p.mend()
 		case <-p.stop:
 			p.clear()
 			return
@@ -367,6 +404,12 @@ func (p *statusPainter) reserve() {
 	if p.cfg.Where != status.Bottom {
 		return
 	}
+	// The guard first, and whether or not the region can be set now: the service's next bytes
+	// must be kept to the new size even if they arrive before the region does.
+	p.out.atomically(func(io.Writer) {
+		_, rows := p.size()
+		p.out.guardRows(rows)
+	})
 	// The size is read inside the lock, with the write that uses it.
 	//
 	// Read outside, it can be stale by the time the sequence built from it reaches the terminal:
@@ -450,6 +493,7 @@ func (p *statusPainter) paint() {
 		if cols == 0 || rows < 2 {
 			return
 		}
+		p.out.guardRows(rows)
 		bar := func(width int) string { return status.Render(ctx, p.cfg.Left, p.cfg.Right, width) }
 		line := bar(cols)
 		if msg != "" && time.Since(said) < messageLinger {
@@ -476,6 +520,23 @@ const statusRetry = 20 * time.Millisecond
 // the status line does not freeze.
 const statusWaits = 25
 
+// mendDelay is how long a repaint for an erased status row waits. Long enough for the program
+// that cleared the screen to draw the rest of its frame - the bar drawn into the middle of it would
+// only be cleared again - and a bound on how often a program that clears on every frame can ask
+// for a status query.
+const mendDelay = 100 * time.Millisecond
+
+// mend paints again soon, once, because the service's output has erased the status row.
+func (p *statusPainter) mend() {
+	if p.mending.Swap(true) {
+		return
+	}
+	time.AfterFunc(mendDelay, func() {
+		p.mending.Store(false)
+		p.Repaint()
+	})
+}
+
 // later paints again shortly, once: see lockedWriter.between.
 func (p *statusPainter) later() {
 	if p.retrying.Swap(true) {
@@ -495,6 +556,8 @@ func (p *statusPainter) clear() {
 		return
 	}
 	p.out.atomically(func(w io.Writer) {
+		// The row is given back, so the service's output goes through as it is again.
+		p.out.guard.bottom = 0
 		_, rows := p.size()
 		if rows == 0 {
 			return
