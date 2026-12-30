@@ -58,6 +58,11 @@ const maxHeld = 64
 
 func (g *regionGuard) idle() bool { return g.state == gGround && len(g.pend) == 0 }
 
+// reset returns the guard to ground after an out-of-band CAN aborted an in-flight sequence.
+func (g *regionGuard) reset() {
+	g.state, g.osc, g.pend = gGround, false, g.pend[:0]
+}
+
 // filter returns the bytes to write for p, and whether they erase the status row.
 func (g *regionGuard) filter(p []byte) (out []byte, erased bool) {
 	g.out = g.out[:0]

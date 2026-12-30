@@ -92,6 +92,7 @@ func (l *lockedWriter) between(force bool, f func(io.Writer)) bool {
 		}
 		_, _ = io.WriteString(l.w, "\x18")
 		l.seq = streamState{}
+		l.guard.reset()
 	}
 	f(l.w)
 	return true
@@ -578,6 +579,7 @@ func (p *statusPainter) clear() {
 			// rest of it on the screen.
 			_, _ = io.WriteString(w, "\x18")
 			p.out.seq = streamState{}
+			p.out.guard.reset()
 		}
 		// The region reset goes *inside* the save and restore. DECSTBM homes the cursor like
 		// any other DECSTBM, so resetting after the restore undid it: every detach put the

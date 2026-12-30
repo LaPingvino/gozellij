@@ -107,6 +107,7 @@ func Screen(t vt.Grid) []byte {
 	}
 	if style != (vt.Style{}) {
 		b.WriteString("\x1b[0m")
+		style = vt.Style{Link: style.Link}
 	}
 
 	cur := t.Cursor()
@@ -121,6 +122,10 @@ func Screen(t vt.Grid) []byte {
 		w := widthAt(grid, cur.Row, cols-1)
 		if cell, ok := cellAt(grid, cur.Row, cols-w); ok {
 			fmt.Fprintf(&b, "\x1b[%d;%dH", cur.Row+1, cols-w+1)
+			if cell.Style.Link != style.Link {
+				fmt.Fprintf(&b, "\x1b]8;;%s\x1b\\", cell.Style.Link)
+				style.Link = cell.Style.Link
+			}
 			b.WriteString(sgr(style, cell.Style))
 			style = cell.Style
 			if cell.Content == "" {

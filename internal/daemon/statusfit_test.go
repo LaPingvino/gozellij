@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"io"
 	"strings"
 	"testing"
 
@@ -173,5 +174,24 @@ func TestTheRegionGuardRewritesOnlyWhatReachesTheRow(t *testing.T) {
 	_, _ = l.Write([]byte(in))
 	if rec.String() != in {
 		t.Errorf("with no status row reserved the bytes were changed: %q", rec.String())
+	}
+}
+
+// When between(true, ...) aborts a stalled string sequence with CAN, the regionGuard must return
+// to ground with the terminal so later writes are still guarded.
+func TestForcedBetweenResetsTheRegionGuard(t *testing.T) {
+	screen := grid.New(40, 10)
+	out := &lockedWriter{w: screen, rows: func() int { return 10 }}
+	_, _ = out.Write([]byte("\x1b]0;unterminated"))
+	if !out.between(true, func(w io.Writer) { _, _ = io.WriteString(w, "\x1b[1;9r") }) {
+		t.Fatal("forced between refused to run")
+	}
+	// A bare CSI after the CAN must still be clamped, not swallowed as string body.
+	_, _ = out.Write([]byte("\x1b[10;1Hx"))
+	if got := rowText(screen, 9); got != "" {
+		t.Errorf("status row was written after forced CAN: %q", got)
+	}
+	if got := rowText(screen, 8); got != "x" {
+		t.Errorf("row 9 = %q, want \"x\"", got)
 	}
 }

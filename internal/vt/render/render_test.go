@@ -107,3 +107,28 @@ func TestRenderedBytesDrawTheSameScreenInTmux(t *testing.T) {
 		})
 	}
 }
+
+// Re-drawing the last column to restore a pending wrap must keep its style and hyperlink after the
+// main loop's trailing SGR reset.
+func TestRenderPendingWrapKeepsStyleAndLink(t *testing.T) {
+	src := grid.New(6, 2)
+	if _, err := src.Write([]byte("\x1b[1;31m\x1b]8;;https://example.com\x1b\\abcdef")); err != nil {
+		t.Fatal(err)
+	}
+	if !src.Cursor().Pending {
+		t.Fatal("expected pending wrap after filling the row")
+	}
+
+	replayed := grid.New(6, 2)
+	if _, err := replayed.Write(Screen(src)); err != nil {
+		t.Fatal(err)
+	}
+	want := src.Snapshot()[0][5]
+	got := replayed.Snapshot()[0][5]
+	if got != want {
+		t.Errorf("last cell after pending-wrap render = %+v, want %+v", got, want)
+	}
+	if !replayed.Cursor().Pending {
+		t.Errorf("replayed cursor lost pending wrap: %+v", replayed.Cursor())
+	}
+}

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strings"
 	"syscall"
 
 	"github.com/LaPingvino/gozellij/internal/fabric"
@@ -85,19 +86,7 @@ func ExecSelf(m Manifest, binary string) error {
 		if err != nil {
 			return fmt.Errorf("finding my own binary: %w", err)
 		}
-		binary = exe
-
-		// Resolve through the symlink so an upgraded binary at the same path is picked up.
-		// On Linux os.Executable() reads /proc/self/exe, which after a package upgrade points
-		// at the old, deleted inode - exec'ing that would faithfully reinstall the very
-		// version being replaced. A replaced binary reads back as "/path (deleted)", which
-		// will not stat, and in that case the original path (which now holds the new file) is
-		// what we want.
-		if resolved, rerr := os.Readlink("/proc/self/exe"); rerr == nil && resolved != "" {
-			if _, statErr := os.Stat(resolved); statErr == nil {
-				binary = resolved
-			}
-		}
+		binary = resolveSelfBinary(exe, os.Readlink, os.Stat)
 	}
 
 	// Check the target before committing to it. syscall.Exec does not return on success, so
@@ -125,6 +114,32 @@ func ExecSelf(m Manifest, binary string) error {
 		return fmt.Errorf("exec %s: %w", binary, err)
 	}
 	return nil // unreachable
+}
+
+// resolveSelfBinary works out the path on disk to exec on an in-place upgrade.
+//
+// On Linux both os.Executable and /proc/self/exe read back as "/path/to/bin (deleted)" after a
+// package upgrade unlinks and replaces the binary at that path. Stripping the kernel's
+// " (deleted)" suffix recovers the path where the replacement binary now lives.
+func resolveSelfBinary(exe string, readlink func(string) (string, error), stat func(string) (os.FileInfo, error)) string {
+	binary := exe
+	if resolved, err := readlink("/proc/self/exe"); err == nil && resolved != "" {
+		binary = resolved
+	}
+	if orig, cut := strings.CutSuffix(binary, " (deleted)"); cut {
+		if _, err := stat(orig); err == nil {
+			return orig
+		}
+	}
+	if _, err := stat(binary); err == nil {
+		return binary
+	}
+	if orig, cut := strings.CutSuffix(exe, " (deleted)"); cut {
+		if _, err := stat(orig); err == nil {
+			return orig
+		}
+	}
+	return exe
 }
 
 // withoutDuplicateHandover keeps only the last HandoverEnv entry.

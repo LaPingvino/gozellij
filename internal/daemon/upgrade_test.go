@@ -278,3 +278,19 @@ func TestExecSelfRefusesABinaryItCannotRun(t *testing.T) {
 		t.Error("ExecSelf accepted a directory")
 	}
 }
+
+// After a package upgrade replaces the running binary on Linux, /proc/self/exe (and os.Executable)
+// read back with " (deleted)" appended. resolveSelfBinary must strip that suffix so ExecSelf runs
+// the replacement binary at the original path rather than failing ENOENT.
+func TestResolveSelfBinaryAfterPackageUpgrade(t *testing.T) {
+	dir := t.TempDir()
+	bin := dir + "/gozellijd"
+	if err := os.WriteFile(bin, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	deleted := bin + " (deleted)"
+	got := resolveSelfBinary(deleted, func(string) (string, error) { return deleted, nil }, os.Stat)
+	if got != bin {
+		t.Errorf("resolveSelfBinary = %q, want %q", got, bin)
+	}
+}

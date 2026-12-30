@@ -120,3 +120,28 @@ func TestTheQueryIsActuallySent(t *testing.T) {
 		t.Fatalf("the client asked %q, wanted %q", got, want)
 	}
 }
+
+func TestOSC11BeforeOSC10AndSplitPrefixAreCaught(t *testing.T) {
+	s := askingScreen(t)
+	if left := s.TakeColourReplies([]byte("\x1b]11;rgb:1/2/3\x1b\\\x1b]10;rgb:a/b/c\x1b\\")); len(left) != 0 {
+		t.Fatalf("out-of-order colour reply leaked %q", left)
+	}
+	if got, _ := s.ColourAnswer(11); got != "rgb:1/2/3" {
+		t.Fatalf("background = %q", got)
+	}
+	if got, _ := s.ColourAnswer(10); got != "rgb:a/b/c" {
+		t.Fatalf("foreground = %q", got)
+	}
+
+	// Reply split right after ESC ].
+	s2 := askingScreen(t)
+	if left := s2.TakeColourReplies([]byte("hi\x1b]")); string(left) != "hi" {
+		t.Fatalf("first part = %q, want \"hi\"", left)
+	}
+	if left := s2.TakeColourReplies([]byte("11;rgb:0/0/0\x07!")); string(left) != "!" {
+		t.Fatalf("second part = %q, want \"!\"", left)
+	}
+	if got, ok := s2.ColourAnswer(11); !ok || got != "rgb:0/0/0" {
+		t.Fatalf("split-prefix background = %q ok=%v", got, ok)
+	}
+}

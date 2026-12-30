@@ -47,6 +47,7 @@ type Server struct {
 	// upgrades carries an in-band upgrade request out to whoever owns the process (main), since
 	// replacing the binary is not something a connection handler can do to itself.
 	upgrades chan struct{}
+	stop     chan struct{}
 
 	wg sync.WaitGroup
 }
@@ -125,6 +126,7 @@ func Listen(path string, fab *fabric.Fabric, log *slog.Logger) (*Server, error) 
 		conns:    make(map[net.Conn]struct{}),
 		viewers:  make(map[*viewer]struct{}),
 		upgrades: make(chan struct{}, 1),
+		stop:     make(chan struct{}),
 	}, nil
 }
 
@@ -161,7 +163,11 @@ func (s *Server) Addr() string { return s.path }
 // Serve accepts connections until the server is closed. It returns nil on a clean shutdown.
 func (s *Server) Serve() error {
 	// Tabs waiting to be named after the first program run in them. See autoname.go.
-	go s.autoNamer()
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		s.autoNamer()
+	}()
 	for {
 		conn, err := s.ln.Accept()
 		if err != nil {
@@ -209,6 +215,9 @@ func (s *Server) Close() error {
 		return nil
 	}
 	s.closed = true
+	if s.stop != nil {
+		close(s.stop)
+	}
 	conns := make([]net.Conn, 0, len(s.conns))
 	for c := range s.conns {
 		conns = append(conns, c)

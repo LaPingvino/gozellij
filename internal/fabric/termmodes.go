@@ -28,11 +28,12 @@ import (
 // only as far as their current value: the end state, not the history. A replay applies the changes
 // it contains in order, so starting from the end state still ends in it.
 type TermModes struct {
-	mu     sync.Mutex
-	on     map[int]bool // tracked private modes that differ from their default
-	keypad bool         // DECKPAM (ESC =), application keypad
-	shape  int          // DECSCUSR (CSI Ps SP q), the cursor's shape; 0 is the terminal's default
-	carry  []byte       // an escape sequence cut off at the end of the last Feed
+	mu         sync.Mutex
+	on         map[int]bool // tracked private modes that differ from their default
+	keypad     bool         // DECKPAM (ESC =), application keypad
+	shape      int          // DECSCUSR (CSI Ps SP q), the cursor's shape; 0 is the terminal's default
+	syncUpdate bool         // DEC mode 2026 (synchronized output): cleared on Reset, never replayed
+	carry      []byte       // an escape sequence cut off at the end of the last Feed
 }
 
 // trackedModes are the DEC private modes followed, with their power-on default.
@@ -94,6 +95,11 @@ func (t *TermModes) escape(p []byte) (int, bool) {
 	case '>':
 		t.keypad = false
 		return 2, true
+	case 'c':
+		// RIS resets the terminal back to power-on defaults: alt screen, mouse, keypad and cursor
+		// shape all go with it.
+		t.on, t.keypad, t.shape, t.syncUpdate = nil, false, 0, false
+		return 2, true
 	case '[':
 	default:
 		return 1, true
@@ -132,6 +138,12 @@ func (t *TermModes) escape(p []byte) (int, bool) {
 	for _, f := range strings.Split(string(p[3:k]), ";") {
 		n, err := strconv.Atoi(f)
 		if err != nil {
+			continue
+		}
+		if n == 2026 {
+			// Synchronized output pauses terminal rendering until ?2026l: never replayed in
+			// Preamble, but cleared on Reset so detaching mid-frame does not freeze the terminal.
+			t.syncUpdate = final == 'h'
 			continue
 		}
 		def, tracked := trackedModes[n]
@@ -193,7 +205,10 @@ func (t *TermModes) Reset() []byte {
 	if t.shape != 0 {
 		b.WriteString("\x1b[0 q")
 	}
-	t.on, t.keypad, t.shape, t.carry = nil, false, 0, t.carry[:0]
+	if t.syncUpdate {
+		b.WriteString("\x1b[?2026l")
+	}
+	t.on, t.keypad, t.shape, t.syncUpdate, t.carry = nil, false, 0, false, t.carry[:0]
 	return b.Bytes()
 }
 

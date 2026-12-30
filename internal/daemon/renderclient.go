@@ -310,6 +310,7 @@ func (s *renderedScreen) Forget() {
 	s.applied = nil
 	s.title = ""
 	s.shape = 0
+	s.keypad = false
 	s.dir = ""
 }
 
@@ -645,20 +646,36 @@ func (s *renderedScreen) TakeColourReplies(chunk []byte) []byte {
 		s.colours[which] = body
 		buf = rest[end:]
 	}
+	if tail := oscColourPrefixTail(buf); tail >= 0 {
+		out = append(out, buf[:tail]...)
+		s.askBuf = append([]byte(nil), buf[tail:]...)
+		return out
+	}
 	return append(out, buf...)
 }
 
 // watching reports whether a chunk could be the start of an answer, so that ordinary typing is not
 // copied through this at all.
 func (s *renderedScreen) watching(chunk []byte) bool {
-	return bytes.Contains(chunk, []byte("\x1b]1"))
+	return bytes.Contains(chunk, []byte("\x1b]"))
 }
 
-// oscColourStart finds where an OSC 10 or OSC 11 reply begins, or -1.
+// oscColourStart finds where the earliest OSC 10 or OSC 11 reply begins, or -1.
 func oscColourStart(b []byte) int {
+	best := -1
 	for _, pre := range [][]byte{[]byte("\x1b]10;"), []byte("\x1b]11;")} {
-		if i := bytes.Index(b, pre); i >= 0 {
-			return i
+		if i := bytes.Index(b, pre); i >= 0 && (best < 0 || i < best) {
+			best = i
+		}
+	}
+	return best
+}
+
+// oscColourPrefixTail returns where a trailing partial OSC 10/11 prefix begins, or -1.
+func oscColourPrefixTail(b []byte) int {
+	for _, pre := range [][]byte{[]byte("\x1b]10"), []byte("\x1b]11"), []byte("\x1b]1"), []byte("\x1b]")} {
+		if bytes.HasSuffix(b, pre) {
+			return len(b) - len(pre)
 		}
 	}
 	return -1

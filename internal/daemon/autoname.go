@@ -128,14 +128,19 @@ func (s *Server) autoNamer() {
 	seen := map[string]held{}
 	t := time.NewTicker(autoNameEvery)
 	defer t.Stop()
-	for now := range t.C {
-		s.mu.Lock()
-		closed := s.closed
-		s.mu.Unlock()
-		if closed {
+	for {
+		select {
+		case <-s.stop:
 			return
+		case now := <-t.C:
+			s.mu.Lock()
+			closed := s.closed
+			s.mu.Unlock()
+			if closed {
+				return
+			}
+			s.autoNameOnce(seen, now)
 		}
-		s.autoNameOnce(seen, now)
 	}
 }
 

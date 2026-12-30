@@ -32,12 +32,38 @@ func TestTermModesAcrossASplitWrite(t *testing.T) {
 // other sequences are ignored; the cursor hidden at the end is put back hidden.
 func TestTermModesEndState(t *testing.T) {
 	var m TermModes
-	m.Feed([]byte("\x1b[?1000;2004h\x1b[?1000l\x1b[?2026h\x1b[31m\x1b]0;title\x07\x1b=\x1b[?25l"))
+	m.Feed([]byte("\x1b[?1000;2004h\x1b[?1000l\x1b[?9999h\x1b[31m\x1b]0;title\x07\x1b=\x1b[?25l"))
 	if got, want := string(m.Preamble()), "\x1b[?25l\x1b[?2004h\x1b="; got != want {
 		t.Errorf("preamble %q, want %q", got, want)
 	}
 	if got, want := string(m.Reset()), "\x1b[?2004l\x1b[?25h\x1b>"; got != want {
 		t.Errorf("reset %q, want %q", got, want)
+	}
+}
+
+// Synchronized output (?2026) must never be replayed on attach (which would pause the terminal),
+// but detaching mid-frame must still turn it off; RIS (\x1bc) resets every tracked mode.
+func TestTermModesSyncOutputAndRIS(t *testing.T) {
+	var m TermModes
+	m.Feed([]byte("\x1b[?1049h\x1b[?2026h"))
+	if got, want := string(m.Preamble()), "\x1b[?1049h"; got != want {
+		t.Errorf("preamble = %q, want %q (must not replay ?2026h)", got, want)
+	}
+	if got, want := string(m.Reset()), "\x1b[?1049l\x1b[?2026l"; got != want {
+		t.Errorf("reset = %q, want %q", got, want)
+	}
+
+	m.Feed([]byte("\x1b[?1049h\x1b[?1000h\x1b=\x1b[6 q\x1b[?2026h"))
+	m.Feed([]byte("\x1b"))
+	m.Feed([]byte("c"))
+	if m.AltScreen() {
+		t.Error("AltScreen still true after RIS")
+	}
+	if got := string(m.Preamble()); got != "" {
+		t.Errorf("preamble after RIS = %q, want empty", got)
+	}
+	if got := string(m.Reset()); got != "" {
+		t.Errorf("reset after RIS = %q, want empty", got)
 	}
 }
 
