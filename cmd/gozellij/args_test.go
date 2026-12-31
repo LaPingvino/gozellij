@@ -48,3 +48,16 @@ func TestAddWithANameButNoCommandStillExplains(t *testing.T) {
 		t.Fatalf("got %v, want an explanation that a command is missing", err)
 	}
 }
+
+func TestBareFlagsRouteToShell(t *testing.T) {
+	// `gozellij -render` must route to the bare auto-attach shell path rather than failing with
+	// `unknown command "-render"`. Pointing -socket at a missing path proves cmdShell parsed both
+	// flags instead of rejecting -render as an unknown subcommand.
+	err := run([]string{"-render", "-socket", "/nonexistent/gozellij-test.sock"})
+	if err == nil {
+		t.Fatal("expected dial error for nonexistent socket")
+	}
+	if strings.Contains(err.Error(), "unknown command") || strings.Contains(err.Error(), "flag provided") {
+		t.Fatalf("bare `gozellij -render` failed flag/command routing: %v", err)
+	}
+}

@@ -39,7 +39,7 @@ func usage() {
 	fmt.Fprintf(os.Stderr, `gozellij %[1]s - a host-native process fabric
 
 Usage:
-  gozellij                             land in your shell (starts one if there is none)
+  gozellij [-render]                   land in your shell (starts one if there is none)
   gozellij shell [-name <n>] [-render] the same, with a different service name (-last: where you were)
   gozellij ls                          list services
   gozellij status <name>...            show one service, or several
@@ -122,6 +122,12 @@ func run(args []string) error {
 	case "-version", "--version", "version":
 		fmt.Printf("gozellij %s\n", Version)
 		return nil
+	}
+
+	// Flags straight after `gozellij` (e.g. `gozellij -render`, `gozellij -no-render`,
+	// `gozellij -last`, `gozellij -name x`) go to the bare auto-attach shell path.
+	if strings.HasPrefix(args[0], "-") {
+		return cmdShell(args)
 	}
 
 	cmd, rest := args[0], args[1:]
@@ -332,6 +338,9 @@ func cmdShell(args []string) error {
 	render := renderFlags(fs)
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("unexpected argument %q", fs.Arg(0))
 	}
 	// Following a renamed shell is a choice, not a default: without -last a login lands in the
 	// service called -name, as it always has. With it, in the one you were last looking at - but
