@@ -399,6 +399,10 @@ func (p *parser) dispatch(t *Term, final byte) {
 					// that whatever is drawing this grid can put that terminal into the same
 					// state; a byte pipe gets this for free by passing the bytes along.
 					t.setMode(n, set)
+				case 2026:
+					// Synchronized output (CSI ?2026 h/l): the program is about to erase and
+					// redraw a frame, and asks the renderer not to paint halfway through.
+					t.syncUpdate = set
 				case 1049:
 					// The one everything actually uses: save the cursor, switch, clear. vim,
 					// less, htop and top all begin with this and end with its opposite, which is

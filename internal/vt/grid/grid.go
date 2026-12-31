@@ -98,6 +98,9 @@ type Term struct {
 	awm bool
 	// keypad is application keypad mode, ESC = and ESC >.
 	keypad bool
+	// syncUpdate is DEC mode 2026 (synchronized output, CSI ?2026 h/l): while set, the program
+	// is mid-frame and a renderer should wait for ?2026l rather than painting a half-drawn screen.
+	syncUpdate bool
 	// colourAsks are OSC 10 and OSC 11 queries this grid cannot answer by itself.
 	colourAsks []int
 	// clipboard is the last OSC 52 write not yet taken, "selections;base64". See TakeClipboard.
@@ -698,6 +701,10 @@ func (t *Term) TakeClipboard() (string, bool) {
 
 // Keypad reports whether this pane's program asked for application keypad mode.
 func (t *Term) Keypad() bool { return t.keypad }
+
+// SyncUpdate reports whether the program is currently inside a DEC synchronized output block
+// (CSI ?2026 h .. CSI ?2026 l).
+func (t *Term) SyncUpdate() bool { return t.syncUpdate }
 
 // Unknown is what this terminal was sent and did not implement, by name and count.
 func (t *Term) Unknown() map[string]int {

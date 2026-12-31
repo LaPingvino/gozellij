@@ -93,3 +93,23 @@ func TestCursorRestoredIntoASmallerScreen(t *testing.T) {
 		t.Fatalf("the cursor came back at %d,%d, which is outside a 10x3 screen", cur.Row, cur.Col)
 	}
 }
+
+// DEC mode 2026 (synchronized output) is tracked without being flagged as unknown, and clears on RIS.
+func TestSyncOutputModeTrackedAndKnown(t *testing.T) {
+	term := New(20, 5)
+	_, _ = term.Write([]byte("\x1b[?2026h"))
+	if !term.SyncUpdate() {
+		t.Fatal("SyncUpdate = false after CSI ?2026 h")
+	}
+	if u := term.Unknown(); len(u) != 0 {
+		t.Errorf("CSI ?2026 h recorded as unknown: %v", u)
+	}
+	_, _ = term.Write([]byte("\x1b[?2026l"))
+	if term.SyncUpdate() {
+		t.Fatal("SyncUpdate = true after CSI ?2026 l")
+	}
+	_, _ = term.Write([]byte("\x1b[?2026h\x1bc"))
+	if term.SyncUpdate() {
+		t.Fatal("SyncUpdate survived RIS")
+	}
+}

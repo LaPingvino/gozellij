@@ -131,6 +131,11 @@ type paneEvent struct {
 // not delayed by it: only output goes through the limit.
 const minRepaint = 50 * time.Millisecond
 
+// syncHold is the longest a repaint waits for a pane inside DEC synchronized output (?2026h)
+// to finish its frame (?2026l). Normally ?2026l arrives within milliseconds; the cap ensures a
+// program that stalls or crashes mid-frame cannot freeze the screen.
+const syncHold = 150 * time.Millisecond
+
 // renderedSession shows one or more services at once and returns why it ended.
 //
 // showing is set, on the way out, to the service in the focused pane. Whatever the loop outside
@@ -217,15 +222,34 @@ func renderedSession(socket string, first *Client, service string, input *termin
 	// paintSoon draws, or arranges to draw, whichever keeps the screen inside minRepaint of the
 	// truth. Everything a *service* produces goes through this; a keystroke's own answer still
 	// draws at once, because that is the one a person is waiting for.
+	//
+	// While any pane is inside DEC synchronized output (?2026h .. ?2026l), painting waits briefly
+	// so a fast-updating TUI (like agy) is not painted halfway between clearing and redrawing.
+	inSync := func() bool {
+		for _, p := range panes {
+			if p.term.SyncUpdate() {
+				return true
+			}
+		}
+		return false
+	}
 	paintSoon := func() {
-		if wait := minRepaint - time.Since(lastPaint); wait > 0 {
+		if inSync() {
 			if !owed {
 				owed = true
-				due.Reset(wait)
+				due.Reset(syncHold)
 			}
 			return
 		}
-		owed = false
+		if wait := minRepaint - time.Since(lastPaint); wait > 0 {
+			owed = true
+			due.Reset(wait)
+			return
+		}
+		if owed {
+			due.Stop()
+			owed = false
+		}
 		paint()
 	}
 	for _, m := range restored {

@@ -2,6 +2,7 @@ package render
 
 import (
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/LaPingvino/gozellij/internal/vt/conform"
@@ -130,5 +131,34 @@ func TestRenderPendingWrapKeepsStyleAndLink(t *testing.T) {
 	}
 	if !replayed.Cursor().Pending {
 		t.Errorf("replayed cursor lost pending wrap: %+v", replayed.Cursor())
+	}
+}
+
+// Screen must paint without erasing the whole display first (no CSI 2 J blank flash), hide the
+// cursor during the draw, wrap in DEC synchronized output (?2026h..?2026l), and still overwrite
+// stale cells left on a dirty terminal.
+func TestRenderScreenSyncOutputNoClear(t *testing.T) {
+	src := grid.New(6, 2)
+	_, _ = src.Write([]byte("hi"))
+	out := string(Screen(src))
+	if strings.Contains(out, "\x1b[2J") {
+		t.Errorf("Screen emitted CSI 2 J, which causes flicker: %q", out)
+	}
+	if !strings.HasPrefix(out, "\x1b[?2026h\x1b[?25l") {
+		t.Errorf("Screen did not open synchronized output with hidden cursor: %q", out)
+	}
+	if !strings.HasSuffix(out, "\x1b[?2026l") {
+		t.Errorf("Screen did not close synchronized output: %q", out)
+	}
+
+	dirty := grid.New(6, 2)
+	_, _ = dirty.Write([]byte("XXXXXX\r\nYYYYYY"))
+	if _, err := dirty.Write([]byte(out)); err != nil {
+		t.Fatal(err)
+	}
+	want := conform.ScreenOf(src).WithoutHistory()
+	got := conform.ScreenOf(dirty).WithoutHistory()
+	for _, d := range conform.Diff(want, got) {
+		t.Errorf("%s", d)
 	}
 }

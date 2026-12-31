@@ -65,12 +65,14 @@ func Screen(t vt.Grid) []byte {
 	grid := t.Snapshot()
 
 	var b strings.Builder
-	// SGR reset, full-screen scrolling region, cursor home, erase. In that order: DECSTBM homes
-	// the cursor itself, so resetting the region after homing would undo the homing.
-	b.WriteString("\x1b[0m\x1b[r\x1b[H\x1b[2J")
+	// Synchronized output + hidden cursor + SGR reset + full-screen scrolling region + cursor
+	// home. No CSI 2 J: every cell of every row is overwritten below, so erasing the display
+	// first only flashes a blank screen on fast-updating TUIs (e.g. agy in hterm). DECSTBM homes
+	// the cursor itself, so resetting the region comes before homing.
+	b.WriteString("\x1b[?2026h\x1b[?25l\x1b[0m\x1b[r\x1b[H")
 
 	style := vt.Style{}
-	for r := 0; r < rows && r < len(grid); r++ {
+	for r := 0; r < rows; r++ {
 		if r > 0 {
 			// An explicit move rather than a newline. Measured, not assumed: replacing this with
 			// \r\n changes no case, because the newline only ever comes *before* a row and so
@@ -80,29 +82,44 @@ func Screen(t vt.Grid) []byte {
 			fmt.Fprintf(&b, "\x1b[%d;1H", r+1)
 		}
 		col := 0
-		for c := 0; c < cols && c < len(grid[r]); c++ {
-			cell := grid[r][c]
-			if cell.Content == "" && cell.Width == 0 {
-				// The continuation column of a wide character: drawn by the character itself.
-				continue
+		if r < len(grid) {
+			for c := 0; c < cols && c < len(grid[r]); c++ {
+				cell := grid[r][c]
+				if cell.Content == "" && cell.Width == 0 {
+					// The continuation column of a wide character: drawn by the character itself.
+					continue
+				}
+				if cell.Style.Link != style.Link {
+					// A hyperlink opens and closes with its own sequence rather than an SGR, and an
+					// empty URL is the close. Written before the character it applies to, like every
+					// other attribute here.
+					fmt.Fprintf(&b, "\x1b]8;;%s\x1b\\", cell.Style.Link)
+					style.Link = cell.Style.Link
+				}
+				if cell.Style != style {
+					b.WriteString(sgr(style, cell.Style))
+					style = cell.Style
+				}
+				if cell.Content == "" {
+					b.WriteString(" ")
+				} else {
+					b.WriteString(cell.Content)
+				}
+				col += max(cell.Width, 1)
 			}
-			if cell.Style.Link != style.Link {
-				// A hyperlink opens and closes with its own sequence rather than an SGR, and an
-				// empty URL is the close. Written before the character it applies to, like every
-				// other attribute here.
-				fmt.Fprintf(&b, "\x1b]8;;%s\x1b\\", cell.Style.Link)
-				style.Link = cell.Style.Link
+		}
+		if col < cols {
+			if style.Link != "" {
+				b.WriteString("\x1b]8;;\x1b\\")
+				style.Link = ""
 			}
-			if cell.Style != style {
-				b.WriteString(sgr(style, cell.Style))
-				style = cell.Style
+			if style != (vt.Style{}) {
+				b.WriteString("\x1b[0m")
+				style = vt.Style{}
 			}
-			if cell.Content == "" {
+			for ; col < cols; col++ {
 				b.WriteString(" ")
-			} else {
-				b.WriteString(cell.Content)
 			}
-			col += max(cell.Width, 1)
 		}
 	}
 	if style != (vt.Style{}) {
@@ -148,6 +165,7 @@ func Screen(t vt.Grid) []byte {
 		} else {
 			b.WriteString("\x1b[?25h")
 		}
+		b.WriteString("\x1b[?2026l")
 		return []byte(b.String())
 	}
 	if style.Link != "" {
@@ -159,6 +177,7 @@ func Screen(t vt.Grid) []byte {
 	} else {
 		b.WriteString("\x1b[?25h")
 	}
+	b.WriteString("\x1b[?2026l")
 	return []byte(b.String())
 }
 

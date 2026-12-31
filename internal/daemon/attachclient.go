@@ -461,7 +461,7 @@ func AttachLoopWith(socket, service string, in *os.File, out io.Writer, opts Att
 				}
 				service, shown = name, name
 				say(msg)
-				first, replay = true, true
+				first, replay = false, false
 				break dispatch
 
 			case outcomeRevive:
@@ -469,6 +469,8 @@ func AttachLoopWith(socket, service string, in *os.File, out io.Writer, opts Att
 				// with the service started first if it needs to be, so typing reaches a process.
 				msg, _ := revive(socket, service)
 				say(msg)
+				showService(out, service)
+				painter.Repaint()
 				first, replay = true, true
 				break dispatch
 
@@ -476,7 +478,7 @@ func AttachLoopWith(socket, service string, in *os.File, out io.Writer, opts Att
 				name, err := newShell(socket, service)
 				if err != nil {
 					say(err.Error())
-					first, replay = true, true
+					first, replay = false, false
 					break dispatch
 				}
 				say("new shell: " + name)
@@ -535,8 +537,10 @@ func AttachLoopWith(socket, service string, in *os.File, out io.Writer, opts Att
 					service = to
 					showService(out, service)
 					painter.Repaint()
+					first, replay = true, true
+				} else {
+					first, replay = false, false
 				}
-				first, replay = true, true
 				break dispatch
 
 			case outcomeRedraw:
@@ -545,7 +549,7 @@ func AttachLoopWith(socket, service string, in *os.File, out io.Writer, opts Att
 				// itself again. This used to fall through to a plain reconnect without a replay,
 				// which changed nothing on screen: a key the help offered that did nothing.
 				_, _ = out.Write(terminalModes.Reset())
-				fmt.Fprint(out, "\x1b[H\x1b[2J")
+				fmt.Fprint(out, "\x1b[0m\x1b[3J\x1b[H\x1b[2J")
 				painter.Repaint()
 				first, replay = true, true
 				break dispatch
@@ -687,7 +691,7 @@ func showService(out io.Writer, service string) {
 	// The status line is repainted straight after this, and has to name where you now are: set
 	// only at the top of the loop, the bar showed the tab you had just left for up to a tick.
 	showing.set(service)
-	fmt.Fprint(out, "\x1b[H\x1b[2J")
+	fmt.Fprint(out, "\x1b[0m\x1b[3J\x1b[H\x1b[2J")
 	// No "[gozellij: name]" line any more. It dated from before the status line, which now names
 	// the tab the moment you arrive; and it took the first row, so the replay after it landed a
 	// row low, and the cursor moves in it drew over it - the remembered screen looked wrong

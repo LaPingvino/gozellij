@@ -43,6 +43,9 @@ type renderedScreen struct {
 	// rather than a different one.
 	lastPanes []layoutPane
 	lastFocus int
+	// lastFrame is the exact bytes of the last painted screen, so unchanged ticks and no-op
+	// repaints do not rewrite the terminal.
+	lastFrame []byte
 
 	// message is the last thing gozellij had to say, and when it said it. It takes over the
 	// status line for a few seconds rather than going to standard error, which in a rendered
@@ -175,6 +178,7 @@ func (s *renderedScreen) Resize(cols, rows int) error {
 		reserved = 0
 	}
 	s.cols, s.rows, s.reserved = cols, rows, reserved
+	s.lastFrame = nil
 	return nil
 }
 
@@ -201,7 +205,7 @@ func (s *renderedScreen) Close() error {
 		fmt.Fprint(s.out, "\x1b>")
 	}
 	var b strings.Builder
-	b.WriteString("\x1b[0m")
+	b.WriteString("\x1b[?2026l\x1b[0m")
 	if s.reserved > 0 && s.rows > 0 {
 		fmt.Fprintf(&b, "\x1b[%d;1H\x1b[2K", s.rows)
 	}
@@ -293,6 +297,7 @@ func (s *renderedScreen) Suspend() {
 func (s *renderedScreen) Resume() {
 	s.mu.Lock()
 	s.suspended = false
+	s.lastFrame = nil
 	s.mu.Unlock()
 	_ = s.Repaint()
 }
@@ -312,6 +317,7 @@ func (s *renderedScreen) Forget() {
 	s.shape = 0
 	s.keypad = false
 	s.dir = ""
+	s.lastFrame = nil
 }
 
 // Say puts a message on the status line for a few seconds.
@@ -382,7 +388,12 @@ func (s *renderedScreen) PaintPanes(panes []layoutPane, focus int) error {
 		}
 		writeStatus(frame, s.rows-1, text)
 	}
-	_, err := s.out.Write(render.Screen(frame))
+	out := render.Screen(frame)
+	if bytes.Equal(out, s.lastFrame) {
+		return nil
+	}
+	s.lastFrame = out
+	_, err := s.out.Write(out)
 	return err
 }
 
